@@ -1,0 +1,97 @@
+config-version: 8
+
+server:
+  host: "127.0.0.1"
+  port: 8317
+  commercial-mode: true
+
+access:
+  api-keys:
+    - "REPLACE_WITH_CLIENT_API_KEY"
+
+oauth:
+  auth-dir: "~/.aporto-cliproxy/auth"
+  providers:
+    antigravity:
+      connection-pool:
+        enabled: true
+        idle-conn-timeout: "210s"
+        max-idle-conns-per-host: 16
+
+requests:
+  payload:
+    default:
+      - models:
+          - {name: codex-auto-review, protocol: codex, from-protocol: openai}
+          - {name: codex-auto-review, protocol: codex, from-protocol: responses}
+          - {name: codex-auto-review, protocol: codex, from-protocol: claude}
+          - {name: codex-auto-review, protocol: codex, from-protocol: gemini}
+          - {name: codex-auto-review, protocol: codex, from-protocol: codex}
+          - {name: gpt-5.6-luna, protocol: codex, from-protocol: openai}
+          - {name: gpt-5.6-luna, protocol: codex, from-protocol: responses}
+          - {name: gpt-5.6-luna, protocol: codex, from-protocol: claude}
+          - {name: gpt-5.6-luna, protocol: codex, from-protocol: gemini}
+          - {name: gpt-5.6-luna, protocol: codex, from-protocol: codex}
+          - {name: gpt-5.6-sol, protocol: codex, from-protocol: openai}
+          - {name: gpt-5.6-sol, protocol: codex, from-protocol: responses}
+          - {name: gpt-5.6-sol, protocol: codex, from-protocol: claude}
+          - {name: gpt-5.6-sol, protocol: codex, from-protocol: gemini}
+          - {name: gpt-5.6-sol, protocol: codex, from-protocol: codex}
+          - {name: gpt-5.6-terra, protocol: codex, from-protocol: openai}
+          - {name: gpt-5.6-terra, protocol: codex, from-protocol: responses}
+          - {name: gpt-5.6-terra, protocol: codex, from-protocol: claude}
+          - {name: gpt-5.6-terra, protocol: codex, from-protocol: gemini}
+          - {name: gpt-5.6-terra, protocol: codex, from-protocol: codex}
+          - {name: gpt-6-astra, protocol: codex, from-protocol: openai}
+          - {name: gpt-6-astra, protocol: codex, from-protocol: responses}
+          - {name: gpt-6-astra, protocol: codex, from-protocol: claude}
+          - {name: gpt-6-astra, protocol: codex, from-protocol: gemini}
+          - {name: gpt-6-astra, protocol: codex, from-protocol: codex}
+          - {name: gpt-6-luna, protocol: codex, from-protocol: openai}
+          - {name: gpt-6-luna, protocol: codex, from-protocol: responses}
+          - {name: gpt-6-luna, protocol: codex, from-protocol: claude}
+          - {name: gpt-6-luna, protocol: codex, from-protocol: gemini}
+          - {name: gpt-6-luna, protocol: codex, from-protocol: codex}
+          - {name: gpt-6-sol, protocol: codex, from-protocol: openai}
+          - {name: gpt-6-sol, protocol: codex, from-protocol: responses}
+          - {name: gpt-6-sol, protocol: codex, from-protocol: claude}
+          - {name: gpt-6-sol, protocol: codex, from-protocol: gemini}
+          - {name: gpt-6-sol, protocol: codex, from-protocol: codex}
+          - {name: gpt-6.1-sol, protocol: codex, from-protocol: openai}
+          - {name: gpt-6.1-sol, protocol: codex, from-protocol: responses}
+          - {name: gpt-6.1-sol, protocol: codex, from-protocol: claude}
+          - {name: gpt-6.1-sol, protocol: codex, from-protocol: gemini}
+          - {name: gpt-6.1-sol, protocol: codex, from-protocol: codex}
+          - {name: gpt-6.1-terra, protocol: codex, from-protocol: openai}
+          - {name: gpt-6.1-terra, protocol: codex, from-protocol: responses}
+          - {name: gpt-6.1-terra, protocol: codex, from-protocol: claude}
+          - {name: gpt-6.1-terra, protocol: codex, from-protocol: gemini}
+          - {name: gpt-6.1-terra, protocol: codex, from-protocol: codex}
+          - {name: gpt-6.2-astra, protocol: codex, from-protocol: openai}
+          - {name: gpt-6.2-astra, protocol: codex, from-protocol: responses}
+          - {name: gpt-6.2-astra, protocol: codex, from-protocol: claude}
+          - {name: gpt-6.2-astra, protocol: codex, from-protocol: gemini}
+          - {name: gpt-6.2-astra, protocol: codex, from-protocol: codex}
+          - {name: gpt-6.2-sol, protocol: codex, from-protocol: openai}
+          - {name: gpt-6.2-sol, protocol: codex, from-protocol: responses}
+          - {name: gpt-6.2-sol, protocol: codex, from-protocol: claude}
+          - {name: gpt-6.2-sol, protocol: codex, from-protocol: gemini}
+          - {name: gpt-6.2-sol, protocol: codex, from-protocol: codex}
+        params:
+          service_tier: priority
+    override:
+      - models:
+          - name: "*"
+            protocol: antigravity
+            headers:
+              X-Aporto-Channel-Profile: "REPLACE_WITH_CHANNEL_PROFILE"
+        params:
+          serviceTier: SERVICE_TIER_PRIORITY
+    filter:
+      - models:
+          - name: "*"
+            protocol: antigravity
+            headers:
+              X-Aporto-Channel-Profile: "REPLACE_WITH_CHANNEL_PROFILE"
+        params:
+          - service_tier
