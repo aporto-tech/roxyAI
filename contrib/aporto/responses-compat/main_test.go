@@ -62,14 +62,28 @@ func TestFramesKeepIndexesAndFlushBeforeCompletion(t *testing.T) {
 }
 func TestRequestRoutingAndRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
-		m            string
-		flag         bool
-		effort, want string
-	}{{wire, true, "", "medium"}, {wire, true, "high", "high"}, {wire, true, "xhigh", "high"}, {wire, true, "minimal", "low"}, {wire, true, "none", "medium"}, {wire, false, "", ""}, {"another", true, "", ""}} {
-		t.Run(tc.m+tc.effort, func(t *testing.T) {
+		name      string
+		m         string
+		flag      bool
+		reasoning object
+		want      string
+	}{
+		{"absent-reasoning", wire, true, nil, "low"},
+		{"absent-effort", wire, true, object{}, "low"},
+		{"empty-effort", wire, true, object{"effort": ""}, "low"},
+		{"low", wire, true, object{"effort": "low"}, "low"},
+		{"medium", wire, true, object{"effort": "medium"}, "medium"},
+		{"high", wire, true, object{"effort": "high"}, "high"},
+		{"xhigh", wire, true, object{"effort": "xhigh"}, "high"},
+		{"minimal", wire, true, object{"effort": "minimal"}, "low"},
+		{"none", wire, true, object{"effort": "none"}, "medium"},
+		{"unmarked", wire, false, nil, ""},
+		{"other-model", "another", true, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			raw := object{"model": tc.m, "input": []any{object{"type": "reasoning", "id": "r", "encrypted_content": "opaque", "content": []any{object{"type": "reasoning_text", "text": "public"}}}}, "extra": json.Number("9007199254740993")}
-			if tc.effort != "" {
-				raw["reasoning"] = object{"effort": tc.effort}
+			if tc.reasoning != nil {
+				raw["reasoning"] = tc.reasoning
 			}
 			body, _ := json.Marshal(raw)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

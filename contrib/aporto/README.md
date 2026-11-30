@@ -12,14 +12,15 @@ go build -o bin/cli-proxy-api ./cmd/server
 (cd contrib/aporto/responses-compat && go test ./... && go build -o ../../../bin/responses-compat .)
 ```
 
-Create a private configuration. The following command generates a client API key and a separate routing marker. Both stay in the local file.
+To reproduce the macOS arm64 adapter binary from this revision, use Go 1.27.3 and run `go build -trimpath -buildvcs=false -o responses-compat-server .` in `contrib/aporto/responses-compat`.
+
+Create a private configuration. The following command generates a client API key and stores it in the local configuration file. The example enables rotating application logs and leaves debug and request-body logging off.
 
 ```sh
 mkdir -p "$HOME/.aporto-cliproxy"
 chmod 700 "$HOME/.aporto-cliproxy"
 (umask 077; set -C; sed \
   -e "s/REPLACE_WITH_CLIENT_API_KEY/$(openssl rand -hex 32)/g" \
-  -e "s/REPLACE_WITH_CHANNEL_PROFILE/$(openssl rand -hex 32)/g" \
   contrib/aporto/config.example.yaml > "$HOME/.aporto-cliproxy/config.yaml")
 ```
 
@@ -51,6 +52,8 @@ Start the two processes in separate terminals, each opened at the repository roo
 
 Configure the gateway to supply the proxy client key in `Authorization: Bearer <key>`. For Flash, map the public model ID `google/gemini-3.8-flash` to the Antigravity model ID `gemini-3.8-flash-tiered`. For a Responses request on this route, set `X-Aporto-Responses-Format: openrouter-gemini38`. The adapter converts summary deltas to `response.reasoning_text.delta` and preserves text deltas. The format header is consumed by the adapter.
 
-The configuration requests priority for Antigravity calls tagged with `X-Aporto-Channel-Profile`. Have the trusted gateway strip any client-supplied copies of both Aporto headers before setting them according to the selected route. Use the routing marker from the generated config as the profile header value. CLIProxyAPI translates incoming formats, including Chat and Responses, to the Antigravity payload. The rule sets native `serviceTier: SERVICE_TIER_PRIORITY` and removes `service_tier`. The field requests a tier. Provider scheduling and any latency benefit require separate measurement.
+Have the trusted gateway strip any client-supplied `X-Aporto-Responses-Format` header before setting it on the selected route. For marked Flash Responses, an omitted or empty `reasoning.effort` selects `low`. Explicit `low`, `medium`, and `high` pass through. The adapter maps `minimal` to `low`, `xhigh` to `high`, and `none` to `medium`.
+
+For `gemini-3.8-flash-tiered`, the proxy configuration defaults the translated Antigravity payload to `LOW` when it has neither a thinking level nor a thinking budget. An explicit level or budget takes precedence. In Chat requests to CLIProxyAPI, pass an explicit level in the top-level `reasoning_effort` field. A gateway accepting OpenRouter-style Chat can map `reasoning.effort` into that field when `reasoning_effort` is absent. In native Gemini requests the lowest supported explicit level for this model is `LOW`. When the client omits a service tier, Antigravity chooses it. Native Gemini requests retain an explicit `serviceTier`.
 
 For the listed text Codex models, the sample adds `service_tier: priority` when the translated payload omits it. In v8.1.8, Chat and Responses can remove explicit `default` or `auto` during translation, so these requests can receive the same default. [Configuration example](config.example.yaml)

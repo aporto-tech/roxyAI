@@ -5,6 +5,12 @@ server:
   port: 8317
   commercial-mode: true
 
+observability:
+  logs:
+    logging-to-file: true
+    debug: false
+    request-log: false
+
 access:
   api-keys:
     - "REPLACE_WITH_CLIENT_API_KEY"
@@ -79,19 +85,25 @@ requests:
           - {name: gpt-6.2-sol, protocol: codex, from-protocol: codex}
         params:
           service_tier: priority
-    override:
       - models:
-          - name: "*"
+          - name: gemini-3.8-flash-tiered
             protocol: antigravity
-            headers:
-              X-Aporto-Channel-Profile: "REPLACE_WITH_CHANNEL_PROFILE"
+            not-exist:
+              - generationConfig.thinkingConfig.thinkingLevel
+              - generationConfig.thinkingConfig.thinking_level
+              - generationConfig.thinkingConfig.thinkingBudget
+              - generationConfig.thinkingConfig.thinking_budget
+              - generationConfig.thinking_config.thinkingLevel
+              - generationConfig.thinking_config.thinking_level
+              - generationConfig.thinking_config.thinkingBudget
+              - generationConfig.thinking_config.thinking_budget
+              - generation_config.thinkingConfig.thinkingLevel
+              - generation_config.thinkingConfig.thinking_level
+              - generation_config.thinkingConfig.thinkingBudget
+              - generation_config.thinkingConfig.thinking_budget
+              - generation_config.thinking_config.thinkingLevel
+              - generation_config.thinking_config.thinking_level
+              - generation_config.thinking_config.thinkingBudget
+              - generation_config.thinking_config.thinking_budget
         params:
-          serviceTier: SERVICE_TIER_PRIORITY
-    filter:
-      - models:
-          - name: "*"
-            protocol: antigravity
-            headers:
-              X-Aporto-Channel-Profile: "REPLACE_WITH_CHANNEL_PROFILE"
-        params:
-          - service_tier
+          generationConfig.thinkingConfig.thinkingLevel: LOW

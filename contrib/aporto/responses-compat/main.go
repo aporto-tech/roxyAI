@@ -264,10 +264,10 @@ func handler(target *url.URL) http.Handler {
 			obj["reasoning"] = reason
 		}
 		switch reason["effort"] {
-		case nil, "", "none":
-			reason["effort"] = "medium"
-		case "minimal":
+		case nil, "", "minimal":
 			reason["effort"] = "low"
+		case "none":
+			reason["effort"] = "medium"
 		case "xhigh":
 			reason["effort"] = "high"
 		}
