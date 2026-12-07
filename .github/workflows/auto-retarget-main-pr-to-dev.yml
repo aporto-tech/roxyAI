@@ -41,6 +41,16 @@ jobs:
               return;
             }
 
+            try {
+              await github.rest.git.getRef({ owner, repo, ref: `heads/${desiredBase}` });
+            } catch (error) {
+              if (error.status !== 404) {
+                throw error;
+              }
+              core.info(`Branch ${desiredBase} does not exist in ${owner}/${repo}; keeping PR #${prNumber} on ${baseRef}.`);
+              return;
+            }
+
             core.info(`Retargeting PR #${prNumber} base from ${baseRef} to ${desiredBase}.`);
 
             try {
