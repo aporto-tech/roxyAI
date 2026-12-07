@@ -99,12 +99,13 @@ type DevinPrompt struct {
 	SignatureType      string
 }
 
-// DevinUsage captures token accounting from response Field 7.
+// DevinUsage captures token accounting from response fields 7 and 28.
 type DevinUsage struct {
 	PromptTokens     int64             `json:"prompt_tokens"`
 	CompletionTokens int64             `json:"completion_tokens"`
 	CachedTokens     int64             `json:"cached_tokens"`
 	CacheWriteTokens int64             `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens  *int64            `json:"reasoning_tokens,omitempty"`
 	StatusCode       uint64            `json:"status_code,omitempty"`
 	RequestID        string            `json:"request_id,omitempty"`
 	ModelName        string            `json:"model_name,omitempty"`
@@ -844,9 +845,10 @@ func parseDevinUsageField(data []byte) *DevinUsage {
 }
 
 // ParseDevinResponseDimensionGroups parses Field 28 (ResponseDimensionGroups) entries to extract Token Usage metrics:
-// input_tokens, output_tokens, cached_input_tokens.
+// input_tokens, output_tokens, cached_input_tokens, and reasoning_tokens when explicitly present.
 // Accepts one or more group payloads (each corresponding to a Field 28 value), or an outer envelope containing Tag 28.
-func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completionTokens, cachedTokens int64, found bool) {
+func ParseDevinResponseDimensionGroups(groups ...[]byte) (usage DevinUsage, found bool) {
+	var foundTotals bool
 	for _, gBytes := range groups {
 		if len(gBytes) == 0 {
 			continue
@@ -890,6 +892,7 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 				mPos := 0
 				var mKey string
 				var mVal float32
+				var hasValue bool
 				for mPos < len(gb) {
 					mNum, mTyp, mn := protowire.ConsumeTag(gb[mPos:])
 					if mn <= 0 {
@@ -927,6 +930,7 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 								dPos += dfn
 								if dNum == 2 {
 									mVal = math.Float32frombits(dv)
+									hasValue = true
 								}
 							} else {
 								dSkip := protowire.ConsumeFieldValue(dNum, dTyp, mb[dPos:])
@@ -938,32 +942,70 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 						}
 					}
 				}
-				if mKey != "" {
+				if mKey != "" && hasValue {
 					metrics = append(metrics, metricItem{key: mKey, val: mVal})
 				}
 			}
 		}
 
 		if strings.EqualFold(title, "Token Usage") {
+			var groupHasTotals bool
 			for _, m := range metrics {
 				switch m.key {
 				case "input_tokens":
-					promptTokens = int64(m.val)
-					found = true
+					if !foundTotals {
+						usage.PromptTokens = int64(m.val)
+						groupHasTotals = true
+					}
 				case "output_tokens":
-					completionTokens = int64(m.val)
-					found = true
+					if !foundTotals {
+						usage.CompletionTokens = int64(m.val)
+						groupHasTotals = true
+					}
 				case "cached_input_tokens":
-					cachedTokens = int64(m.val)
-					found = true
+					if !foundTotals {
+						usage.CachedTokens = int64(m.val)
+						groupHasTotals = true
+					}
+				case "reasoning_tokens":
+					if v := float64(m.val); usage.ReasoningTokens == nil && v >= 0 && v < 1<<63 && math.Trunc(v) == v {
+						tokens := int64(v)
+						usage.ReasoningTokens = &tokens
+					}
 				}
 			}
-			if found {
-				return promptTokens, completionTokens, cachedTokens, true
+			foundTotals = foundTotals || groupHasTotals
+			if foundTotals && usage.ReasoningTokens != nil {
+				break
 			}
 		}
 	}
-	return promptTokens, completionTokens, cachedTokens, found
+	return usage, foundTotals || usage.ReasoningTokens != nil
+}
+
+// MergeDevinDimensionUsage fills usage from the named metrics without replacing
+// token totals already received in a usage frame.
+func MergeDevinDimensionUsage(usage *DevinUsage, groups [][]byte) *DevinUsage {
+	dimensionUsage, found := ParseDevinResponseDimensionGroups(groups...)
+	if !found {
+		return usage
+	}
+	if usage == nil {
+		return &dimensionUsage
+	}
+	if usage.PromptTokens == 0 {
+		usage.PromptTokens = dimensionUsage.PromptTokens
+	}
+	if usage.CompletionTokens == 0 {
+		usage.CompletionTokens = dimensionUsage.CompletionTokens
+	}
+	if usage.CachedTokens == 0 {
+		usage.CachedTokens = dimensionUsage.CachedTokens
+	}
+	if dimensionUsage.ReasoningTokens != nil {
+		usage.ReasoningTokens = dimensionUsage.ReasoningTokens
+	}
+	return usage
 }
 
 // ParseDevinTrailerError inspects Connect-RPC EOS trailer frames and maps error status codes.

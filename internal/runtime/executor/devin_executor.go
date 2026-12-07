@@ -356,7 +356,11 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	reporter.Publish(ctx, helps.ParseInteractionsUsage(interactionsJSON))
 	if targetFormat == sdktranslator.FormatOpenAIResponse {
-		out = helps.EnsureResponsesUsageDetails(out)
+		if helps.DevinOpenAIReasoningEffort(chatModelUID) != "" {
+			out = helps.EnsureResponsesInputUsageDetails(out)
+		} else {
+			out = helps.EnsureResponsesUsageDetails(out)
+		}
 	}
 	return cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}, nil
 }
@@ -646,6 +650,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			appendStreamResponseSummary(fmt.Sprintf("read_error: %v", ctx.Err()))
 		}
 	}()
+	reasoningEffort := helps.DevinOpenAIReasoningEffort(chatModelUID)
 	var emitInteractionsEvent func(rawJSON []byte) bool
 	emitInteractionsEvent = func(rawJSON []byte) bool {
 		if translationFailed {
@@ -698,7 +703,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			}
 		}
 
-		lines := helps.TranslateStreamWithClaudeInputTokens(
+		lines := sdktranslator.TranslateStream(
 			ctx,
 			sdktranslator.FormatInteractions,
 			responseFormat,
@@ -707,7 +712,6 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			req.Payload,
 			trimmed,
 			&translateParam,
-			nil,
 		)
 		var patchErr statusErr
 		patchFailed := helps.ApplyPatchTranslationError(translateParam) != nil
@@ -718,6 +722,13 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			appendStreamResponseSummary("apply_patch_error")
 		}
 		for _, line := range lines {
+			if responseFormat == sdktranslator.FormatOpenAIResponse && !patchFailed {
+				if reasoningEffort != "" {
+					line = helps.EnsureResponsesInputUsageDetails(line)
+				} else {
+					line = helps.EnsureResponsesUsageDetails(line)
+				}
+			}
 			select {
 			case out <- cliproxyexecutor.StreamChunk{Payload: line}:
 			case <-ctx.Done():
@@ -1161,22 +1172,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 				}
 			}
 		}
-		if len(frameRes.ResponseDimensionGroups) > 0 && (finalUsage == nil || finalUsage.PromptTokens == 0 || finalUsage.CompletionTokens == 0 || finalUsage.CachedTokens == 0) {
-			if inTok, outTok, cachedTok, ok := helps.ParseDevinResponseDimensionGroups(frameRes.ResponseDimensionGroups...); ok {
-				if finalUsage == nil {
-					finalUsage = &helps.DevinUsage{}
-				}
-				if finalUsage.PromptTokens == 0 {
-					finalUsage.PromptTokens = inTok
-				}
-				if finalUsage.CompletionTokens == 0 {
-					finalUsage.CompletionTokens = outTok
-				}
-				if finalUsage.CachedTokens == 0 {
-					finalUsage.CachedTokens = cachedTok
-				}
-			}
-		}
+		finalUsage = helps.MergeDevinDimensionUsage(finalUsage, frameRes.ResponseDimensionGroups)
 		if len(frameRes.DeltaSignature) > 0 {
 			accumulatedSignature = append(accumulatedSignature, frameRes.DeltaSignature...)
 		}
@@ -1424,6 +1420,9 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	_ = completedDoc.Set("interaction.id", interactionID)
 	_ = completedDoc.Set("interaction.model", req.Model)
 	_ = completedDoc.Set("interaction.status", completionStatus)
+	if reasoningEffort != "" {
+		_ = completedDoc.Set("interaction.reasoning.effort", reasoningEffort)
+	}
 	if completionFinishReason != "" {
 		_ = completedDoc.Set("interaction.finish_reason", completionFinishReason)
 	}
@@ -1435,6 +1434,9 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		_ = completedDoc.Set("interaction.usage.total_input_tokens", totalInput)
 		_ = completedDoc.Set("interaction.usage.total_output_tokens", totalOutput)
 		_ = completedDoc.Set("interaction.usage.total_cached_tokens", finalUsage.CachedTokens)
+		if finalUsage.ReasoningTokens != nil {
+			_ = completedDoc.Set("interaction.usage.reasoning_tokens", *finalUsage.ReasoningTokens)
+		}
 		if finalUsage.CacheWriteTokens > 0 {
 			_ = completedDoc.Set("interaction.usage.cache_write_tokens", finalUsage.CacheWriteTokens)
 		}
@@ -1652,22 +1654,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 				}
 			}
 		}
-		if len(frameRes.ResponseDimensionGroups) > 0 && (finalUsage == nil || finalUsage.PromptTokens == 0 || finalUsage.CompletionTokens == 0 || finalUsage.CachedTokens == 0) {
-			if inTok, outTok, cachedTok, ok := helps.ParseDevinResponseDimensionGroups(frameRes.ResponseDimensionGroups...); ok {
-				if finalUsage == nil {
-					finalUsage = &helps.DevinUsage{}
-				}
-				if finalUsage.PromptTokens == 0 {
-					finalUsage.PromptTokens = inTok
-				}
-				if finalUsage.CompletionTokens == 0 {
-					finalUsage.CompletionTokens = outTok
-				}
-				if finalUsage.CachedTokens == 0 {
-					finalUsage.CachedTokens = cachedTok
-				}
-			}
-		}
+		finalUsage = helps.MergeDevinDimensionUsage(finalUsage, frameRes.ResponseDimensionGroups)
 		if len(frameRes.DeltaSignature) > 0 {
 			accumulatedSignature = append(accumulatedSignature, frameRes.DeltaSignature...)
 		}
@@ -1823,6 +1810,9 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 	}
 
 	outDoc := ojson.NewDoc([]byte(`{"id":"","model":"","status":"completed","steps":[],"usage":{"total_input_tokens":0,"total_output_tokens":0,"total_cached_tokens":0}}`))
+	if effort := helps.DevinOpenAIReasoningEffort(chatModelUID); effort != "" {
+		_ = outDoc.Set("reasoning.effort", effort)
+	}
 	_ = outDoc.Set("id", interactionID)
 	_ = outDoc.Set("model", model)
 	_ = outDoc.Set("status", completionStatus)
@@ -1899,6 +1889,9 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 		_ = outDoc.Set("usage.total_input_tokens", totalInput)
 		_ = outDoc.Set("usage.total_output_tokens", totalOutput)
 		_ = outDoc.Set("usage.total_cached_tokens", finalUsage.CachedTokens)
+		if finalUsage.ReasoningTokens != nil {
+			_ = outDoc.Set("usage.reasoning_tokens", *finalUsage.ReasoningTokens)
+		}
 		if finalUsage.CacheWriteTokens > 0 {
 			_ = outDoc.Set("usage.cache_write_tokens", finalUsage.CacheWriteTokens)
 		}

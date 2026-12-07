@@ -93,6 +93,24 @@ func normalizeDevinThinkingLevel(level string) string {
 	}
 }
 
+// DevinOpenAIReasoningEffort reads the level from the GPT variant sent to Devin.
+func DevinOpenAIReasoningEffort(chatModelUID string) string {
+	uid := strings.ReplaceAll(strings.ToLower(chatModelUID), "_", "-")
+	uid = strings.TrimPrefix(uid, "model-")
+	if !strings.HasPrefix(uid, "gpt-") {
+		return ""
+	}
+	for _, tier := range []string{"-fast", "-priority", "-slow"} {
+		uid = strings.TrimSuffix(uid, tier)
+	}
+	effort := uid[strings.LastIndexByte(uid, '-')+1:]
+	if effort == "none" {
+		return effort
+	}
+	level, _ := thinking.ParseLevelSuffix(effort)
+	return string(level)
+}
+
 // ResolveDevinChatModelUID resolves a model identifier into a valid upstream Devin chat_model_uid.
 // It prioritizes dynamic catalog metadata from devin_models.json, automatically clamps
 // requested efforts to supported levels, applies sensible default efforts for thinking models,
