@@ -19,6 +19,9 @@ func (m *Manager) executeHome(ctx context.Context, providers []string, req clipr
 		defer unlockSession()
 	}
 	defaultRequestRetry, maxRetryCredentials, maxWait := m.retrySettings()
+	if cliproxyexecutor.SingleAttempt(ctx) {
+		maxRetryCredentials = 1
+	}
 	retryModel := authSelectionModelFromOptions(opts, req.Model)
 	homeRetryLimit := -1
 	attempt := 0
@@ -47,6 +50,9 @@ func (m *Manager) executeHome(ctx context.Context, providers []string, req clipr
 			return cliproxyexecutor.Response{}, markContinuityTerminatedError(&Error{Code: "continuity_terminated", Message: "continuity terminated"})
 		}
 		response, errExecute := m.executeHomeOnce(ctx, providers, req, opts, countTokens, maxRetryCredentials, &homeRetryLimit, attempt)
+		if errExecute != nil && cliproxyexecutor.SingleAttempt(ctx) {
+			return cliproxyexecutor.Response{}, unwrapExecutionBoundaryError(errExecute)
+		}
 		if errExecute == nil {
 			return response, nil
 		}

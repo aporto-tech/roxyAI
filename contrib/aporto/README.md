@@ -1,6 +1,12 @@
 # Aporto CLIProxyAPI
 
-Aporto runs the upstream CLIProxyAPI v8.1.8 server together with a small Go adapter for Gemini Flash Responses. The server source in this revision matches upstream commit `dbe641f286a489ecb39e3c041c554371e6add864`. The adapter and a portable example of the routing settings are in this directory. [Upstream release](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.8) · [MIT license](../../LICENSE)
+Aporto maintains a CLIProxyAPI fork based on v8.1.8, upstream commit `dbe641f286a489ecb39e3c041c554371e6add864`, together with a small Go adapter for Gemini Flash Responses. The adapter and a portable example of the routing settings are in this directory. [Upstream release](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.8) · [MIT license](../../LICENSE)
+
+## GPT reasoning through Devin
+
+Chat accepts `reasoning_effort` and Responses accepts `reasoning.effort`. An explicit level must match the GPT variant in the final request to Devin. Unsupported levels, conflicting selections and payload rules that would change the level produce a request error before dispatch. Requests without an explicit level use the normal model defaults. Responses reports the level confirmed by Devin when available. A separate reasoning-token count is returned only when the provider supplies a valid count, including an explicit zero.
+
+The server supports enforcing one generation attempt per request. To make that the build default, pass `-ldflags="-X github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor.defaultSingleAttempt=1"` to `go build`. Deployment-specific diagnostic settings are supplied privately.
 
 ## Run locally
 

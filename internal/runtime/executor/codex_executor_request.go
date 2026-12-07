@@ -342,7 +342,7 @@ func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte,
 	if errDecode := decodeCodexUpstreamResponse(resp); errDecode != nil {
 		return nil, errDecode
 	}
-	if !compressed || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnsupportedMediaType) {
+	if cliproxyexecutor.SingleAttempt(req.Context()) || !compressed || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnsupportedMediaType) {
 		return resp, nil
 	}
 	if errClose := resp.Body.Close(); errClose != nil {

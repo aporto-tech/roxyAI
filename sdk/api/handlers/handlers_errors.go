@@ -10,7 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/context"
 )
 
@@ -177,6 +180,7 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 	if !c.Writer.Written() {
 		c.Writer.Header().Set("Content-Type", "application/json")
 	}
+	recordGenerationFailure(c, status)
 	c.Status(status)
 	_, _ = c.Writer.Write(body)
 }
@@ -224,6 +228,7 @@ func (h *BaseAPIHandler) writeDirectErrorResponse(c *gin.Context, status int, ms
 	if !c.Writer.Written() && c.Writer.Header().Get("Content-Type") == "" {
 		c.Writer.Header().Set("Content-Type", "application/json")
 	}
+	recordGenerationFailure(c, status)
 	c.Status(status)
 	_, _ = c.Writer.Write(body)
 }
@@ -247,4 +252,25 @@ func (h *BaseAPIHandler) LoggingAPIResponseError(ctx context.Context, err *inter
 			ginContext.Set("API_RESPONSE_ERROR", []*interfaces.ErrorMessage{err})
 		}
 	}
+}
+
+// Tie actual model I/O to a failed request without recording payloads, credentials or addresses.
+func recordGenerationFailure(c *gin.Context, status int) {
+	if c == nil || c.Request == nil || c.Writer == nil || c.Writer.Written() || status < 400 {
+		return
+	}
+	counts := executor.GenerationCountersFrom(c.Request.Context())
+	id := logging.GetGinRequestID(c)
+	if counts == nil || id == "" {
+		return
+	}
+	// Both names are captured in NewAPI's private upstream error diagnostic. Never
+	// replace a provider's existing trace. Only emit our independently generated UUID.
+	for _, name := range []string{"X-Request-Id", "Request-Id"} {
+		if c.Writer.Header().Get(name) == "" {
+			c.Header(name, id)
+			break
+		}
+	}
+	log.Infof("generation_error_trace id=%s status=%d http_writes=%d http_responses=%d websocket_writes=%d", id, status, counts.HTTPWrites.Load(), counts.HTTPResponses.Load(), counts.WebSocketWrites.Load())
 }

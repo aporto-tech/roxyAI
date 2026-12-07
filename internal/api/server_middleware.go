@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/httpwire"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/safemode"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
@@ -76,6 +77,7 @@ func (s *Server) maxRequestBodyBytes() int64 {
 }
 
 type requestBodyTracker struct {
+	ingress *logging.FlashIngressTiming
 	io.ReadCloser
 	contentLength int64
 	bytesRead     int64
@@ -86,7 +88,14 @@ func (t *requestBodyTracker) Read(p []byte) (int, error) {
 	if t == nil || t.ReadCloser == nil {
 		return 0, io.EOF
 	}
+	var start time.Time
+	if t.ingress != nil {
+		start = time.Now()
+	}
 	n, errRead := t.ReadCloser.Read(p)
+	if t.ingress != nil {
+		t.ingress.WireRead(start, n, errRead)
+	}
 	if n > 0 {
 		t.bytesRead += int64(n)
 	}
@@ -297,6 +306,13 @@ func (s *Server) maxRequestBodyBytesMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		var timing *logging.FlashIngressTiming
+		if helps.DevinFlashGuardMatches(c.Request.Header) {
+			timing = logging.BeginFlashIngress(c)
+			if timing != nil {
+				defer timing.Log()
+			}
+		}
 		if c.Request.Body != nil && c.Request.Body != http.NoBody && (c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0) {
 			tracker, ok := c.Request.Body.(*requestBodyTracker)
 			if !ok {
@@ -306,6 +322,9 @@ func (s *Server) maxRequestBodyBytesMiddleware() gin.HandlerFunc {
 				}
 				c.Request.Body = tracker
 			}
+			// This is the original socket body tracker, before request capture,
+			// size limiting, decompression or any replay performed by middleware.
+			tracker.ingress = timing
 			closeWriter := &unconsumedBodyCloseWriter{
 				ResponseWriter: c.Writer,
 				tracker:        tracker,

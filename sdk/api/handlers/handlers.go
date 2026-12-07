@@ -360,7 +360,11 @@ func requestExecutionMetadata(ctx context.Context) map[string]any {
 	if excludedAuthIDs := excludedAuthIDsFromContext(ctx); len(excludedAuthIDs) > 0 {
 		meta[coreexecutor.ExcludedAuthIDsMetadataKey] = excludedAuthIDs
 	}
-	if selectedCallback := selectedAuthIDCallbackFromContext(ctx); selectedCallback != nil {
+	selectedCallback := selectedAuthIDCallbackFromContext(ctx)
+	if timing := logging.GinFlashIngress(ginCtx); timing != nil {
+		selectedCallback = timing.OnSelected(selectedCallback)
+	}
+	if selectedCallback != nil {
 		meta[coreexecutor.SelectedAuthCallbackMetadataKey] = selectedCallback
 	}
 	if finalizedFormatCallback := finalizedResponseFormatCallbackFromContext(ctx); finalizedFormatCallback != nil {
@@ -706,6 +710,15 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 			parentCtx = logging.WithRequestID(parentCtx, requestID)
 		} else if requestID = logging.GetGinRequestID(c); requestID != "" {
 			parentCtx = logging.WithRequestID(parentCtx, requestID)
+		}
+	}
+	// Reuse the submission budget if one HTTP request enters another protocol handler.
+	// A WebSocket connection owns multiple independent model turns.
+	if c != nil && c.Request != nil && c.Request.Method == http.MethodPost {
+		parentCtx = coreexecutor.InheritSingleAttempt(parentCtx, requestCtx)
+		parentCtx = coreexecutor.ApplySingleAttemptPolicy(parentCtx)
+		if coreexecutor.SingleAttempt(parentCtx) && !coreexecutor.SingleAttempt(requestCtx) {
+			c.Request = c.Request.WithContext(coreexecutor.InheritSingleAttempt(requestCtx, parentCtx))
 		}
 	}
 	newCtx, cancel := context.WithCancel(parentCtx)

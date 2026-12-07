@@ -328,3 +328,23 @@ func clampEffort(requested string, modelInfo *registry.ModelInfo, defaultEffort 
 	}
 	return defaultEffort
 }
+
+// DevinGPTModel returns the normalized family and explicit effort without inferring defaults.
+func DevinGPTModel(model string) (family, effort string, matches bool) {
+	name := strings.ToLower(strings.TrimSpace(model))
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "devin/"), "openai/")
+	name = strings.TrimPrefix(name, "model_")
+	name = strings.ReplaceAll(strings.ReplaceAll(name, "_", "-"), ".", "-")
+	if !strings.HasPrefix(name, "gpt-") {
+		return "", "", false
+	}
+	for _, tier := range []string{"-fast", "-priority", "-slow"} {
+		name = strings.TrimSuffix(name, tier)
+	}
+	suffix := name[strings.LastIndexByte(name, '-')+1:]
+	_, ok := thinking.ParseLevelSuffix(suffix)
+	if suffix == "none" || ok {
+		return strings.TrimSuffix(name, "-"+suffix), suffix, true
+	}
+	return name, "", true
+}

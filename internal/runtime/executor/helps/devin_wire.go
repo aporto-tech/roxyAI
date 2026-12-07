@@ -101,14 +101,16 @@ type DevinPrompt struct {
 
 // DevinUsage captures token accounting from response Field 7.
 type DevinUsage struct {
-	PromptTokens     int64             `json:"prompt_tokens"`
-	CompletionTokens int64             `json:"completion_tokens"`
-	CachedTokens     int64             `json:"cached_tokens"`
-	CacheWriteTokens int64             `json:"cache_write_tokens,omitempty"`
-	StatusCode       uint64            `json:"status_code,omitempty"`
-	RequestID        string            `json:"request_id,omitempty"`
-	ModelName        string            `json:"model_name,omitempty"`
-	Headers          map[string]string `json:"headers,omitempty"`
+	ReasoningTokens          *int64            `json:"-"`
+	PromptTokens             int64             `json:"prompt_tokens"`
+	CompletionTokens         int64             `json:"completion_tokens"`
+	CachedTokens             int64             `json:"cached_tokens"`
+	CacheWriteTokens         int64             `json:"cache_write_tokens,omitempty"`
+	CacheWriteTokensReported bool              `json:"-"`
+	StatusCode               uint64            `json:"status_code,omitempty"`
+	RequestID                string            `json:"request_id,omitempty"`
+	ModelName                string            `json:"model_name,omitempty"`
+	Headers                  map[string]string `json:"headers,omitempty"`
 }
 
 // DevinFrameResult represents decoded content from a single Connect-proto frame.
@@ -298,6 +300,7 @@ func BuildDevinGetChatMessageRequest(
 	sessionID string,
 	cascadeID string,
 	matcher *SensitiveWordMatcher,
+	sampling ...DevinSampling,
 ) []byte {
 	if maxTokens <= 0 {
 		maxTokens = DevinDefaultMaxTokens
@@ -436,11 +439,21 @@ func BuildDevinGetChatMessageRequest(
 	f8Bytes = protowire.AppendTag(f8Bytes, 5, protowire.Fixed64Type)
 	f8Bytes = protowire.AppendFixed64(f8Bytes, math.Float64bits(tempVal))
 
+	topK := uint64(40)
+	topP := float64(float32(0.95))
+	if len(sampling) > 0 {
+		if sampling[0].TopK != nil {
+			topK = *sampling[0].TopK
+		}
+		if sampling[0].TopP != nil {
+			topP = *sampling[0].TopP
+		}
+	}
 	f8Bytes = protowire.AppendTag(f8Bytes, 7, protowire.VarintType)
-	f8Bytes = protowire.AppendVarint(f8Bytes, 40)
+	f8Bytes = protowire.AppendVarint(f8Bytes, topK)
 
 	f8Bytes = protowire.AppendTag(f8Bytes, 8, protowire.Fixed64Type)
-	f8Bytes = protowire.AppendFixed64(f8Bytes, math.Float64bits(float64(float32(0.95))))
+	f8Bytes = protowire.AppendFixed64(f8Bytes, math.Float64bits(topP))
 
 	reqBytes = protowire.AppendTag(reqBytes, 8, protowire.BytesType)
 	reqBytes = protowire.AppendBytes(reqBytes, f8Bytes)
@@ -791,6 +804,7 @@ func parseDevinUsageField(data []byte) *DevinUsage {
 			case 3: // Output tokens
 				u.CompletionTokens = int64(v)
 			case 4: // Cache write tokens
+				u.CacheWriteTokensReported = true
 				u.CacheWriteTokens += int64(v)
 			case 5: // Cache read tokens
 				u.CachedTokens = int64(v)
@@ -847,6 +861,42 @@ func parseDevinUsageField(data []byte) *DevinUsage {
 // input_tokens, output_tokens, cached_input_tokens.
 // Accepts one or more group payloads (each corresponding to a Field 28 value), or an outer envelope containing Tag 28.
 func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completionTokens, cachedTokens int64, found bool) {
+	d, found := parseDevinDimensions(groups, false)
+	return d.PromptTokens, d.CompletionTokens, d.CachedTokens, found
+}
+
+// MergeDevinDimensions fills missing totals. A named reasoning counter is an
+// output breakdown; resolving it must never add tokens to the output total.
+func MergeDevinDimensions(u *DevinUsage, groups [][]byte, wantReasoning bool) *DevinUsage {
+	if len(groups) == 0 {
+		return u
+	}
+	if !wantReasoning && u != nil && u.PromptTokens != 0 && u.CompletionTokens != 0 && u.CachedTokens != 0 {
+		return u
+	}
+	dims, found := parseDevinDimensions(groups, wantReasoning)
+	if !found && dims.ReasoningTokens == nil {
+		return u
+	}
+	if u == nil {
+		return &dims
+	}
+	if u.PromptTokens == 0 {
+		u.PromptTokens = dims.PromptTokens
+	}
+	if u.CompletionTokens == 0 {
+		u.CompletionTokens = dims.CompletionTokens
+	}
+	if u.CachedTokens == 0 {
+		u.CachedTokens = dims.CachedTokens
+	}
+	if dims.ReasoningTokens != nil {
+		u.ReasoningTokens = dims.ReasoningTokens
+	}
+	return u
+}
+
+func parseDevinDimensions(groups [][]byte, wantReasoning bool) (result DevinUsage, foundTotals bool) {
 	for _, gBytes := range groups {
 		if len(gBytes) == 0 {
 			continue
@@ -861,8 +911,9 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 		gPos := 0
 		var title string
 		type metricItem struct {
-			key string
-			val float32
+			key      string
+			val      float32
+			hasValue bool
 		}
 		var metrics []metricItem
 		for gPos < len(gBytes) {
@@ -890,6 +941,7 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 				mPos := 0
 				var mKey string
 				var mVal float32
+				var hasValue bool
 				for mPos < len(gb) {
 					mNum, mTyp, mn := protowire.ConsumeTag(gb[mPos:])
 					if mn <= 0 {
@@ -927,6 +979,7 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 								dPos += dfn
 								if dNum == 2 {
 									mVal = math.Float32frombits(dv)
+									hasValue = true
 								}
 							} else {
 								dSkip := protowire.ConsumeFieldValue(dNum, dTyp, mb[dPos:])
@@ -939,31 +992,44 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 					}
 				}
 				if mKey != "" {
-					metrics = append(metrics, metricItem{key: mKey, val: mVal})
+					metrics = append(metrics, metricItem{key: mKey, val: mVal, hasValue: hasValue})
 				}
 			}
 		}
 
 		if strings.EqualFold(title, "Token Usage") {
+			readTotals := !foundTotals
 			for _, m := range metrics {
 				switch m.key {
 				case "input_tokens":
-					promptTokens = int64(m.val)
-					found = true
+					if readTotals {
+						result.PromptTokens = int64(m.val)
+						foundTotals = true
+					}
 				case "output_tokens":
-					completionTokens = int64(m.val)
-					found = true
+					if readTotals {
+						result.CompletionTokens = int64(m.val)
+						foundTotals = true
+					}
 				case "cached_input_tokens":
-					cachedTokens = int64(m.val)
-					found = true
+					if readTotals {
+						result.CachedTokens = int64(m.val)
+						foundTotals = true
+					}
+				case "reasoning_tokens", "total_thought_tokens":
+					v := float64(m.val)
+					if wantReasoning && m.hasValue && v >= 0 && v < 1<<63 && v == math.Trunc(v) {
+						n := int64(v)
+						result.ReasoningTokens = &n
+					}
 				}
 			}
-			if found {
-				return promptTokens, completionTokens, cachedTokens, true
+			if foundTotals && !wantReasoning {
+				return result, foundTotals
 			}
 		}
 	}
-	return promptTokens, completionTokens, cachedTokens, found
+	return result, foundTotals
 }
 
 // ParseDevinTrailerError inspects Connect-RPC EOS trailer frames and maps error status codes.

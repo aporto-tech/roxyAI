@@ -9,10 +9,12 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -21,12 +23,24 @@ const MaxRequestBodyBytesContextKey = "maxRequestBodyBytes"
 
 // ReadRequestBody reads the incoming request body and decodes supported
 // Content-Encoding values before handlers inspect JSON fields.
-func ReadRequestBody(c *gin.Context) ([]byte, error) {
+func ReadRequestBody(c *gin.Context) (_ []byte, resultErr error) {
+	timing := logging.GinFlashIngress(c)
+	if timing != nil {
+		timing.HandlerStart()
+		defer func() { timing.HandlerDone(resultErr != nil) }()
+	}
 	maxBytes := int64(0)
 	if c != nil {
 		maxBytes = c.GetInt64(MaxRequestBodyBytesContextKey)
 	}
+	var emptyStart time.Time
+	if timing != nil && c.Request.Body == http.NoBody {
+		emptyStart = time.Now()
+	}
 	raw, err := c.GetRawData()
+	if !emptyStart.IsZero() && err == nil {
+		timing.WireRead(emptyStart, 0, io.EOF)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -391,9 +391,11 @@ func TestCodexExecutor_CompressionFallbackRetryLimit(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		compressed bool
+		single     bool
 		status     int
 		wantCalls  int
 	}{
+		{name: "single-attempt-415", single: true, compressed: true, status: 415, wantCalls: 1},
 		{name: "compressed-415", compressed: true, status: 415, wantCalls: 2},
 		{name: "compressed-400", compressed: true, status: 400, wantCalls: 2},
 		{name: "compressed-500", compressed: true, status: 500, wantCalls: 1},
@@ -406,7 +408,12 @@ func TestCodexExecutor_CompressionFallbackRetryLimit(t *testing.T) {
 			if tt.compressed {
 				wire = codexCompressedResponse(t, "zstd", plain)
 			}
-			req, errNewRequest := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", bytes.NewReader(wire))
+			ctx := t.Context()
+			if tt.single {
+				t.Setenv("APORTO_CLIPROXY_SINGLE_ATTEMPT", "1")
+				ctx = cliproxyexecutor.ApplySingleAttemptPolicy(ctx)
+			}
+			req, errNewRequest := http.NewRequestWithContext(ctx, http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", bytes.NewReader(wire))
 			if errNewRequest != nil {
 				t.Fatal(errNewRequest)
 			}
