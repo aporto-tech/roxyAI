@@ -2,6 +2,8 @@
 
 Aporto maintains a CLIProxyAPI fork based on v8.1.8, upstream commit `dbe641f286a489ecb39e3c041c554371e6add864`, together with a small Go adapter for Gemini Flash Responses. The adapter and a portable example of the routing settings are in this directory. [Upstream release](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.8) · [MIT license](../../LICENSE)
 
+On a Devin channel opted in through the Flash JSON guard, `json_object` validates the complete visible answer as a single JSON object before any content is sent. The same check applies to Chat and Responses, including streams. Invalid generated output uses the existing non-retryable 422 contract.
+
 ## GPT reasoning through Devin
 
 Chat accepts `reasoning_effort` and Responses accepts `reasoning.effort`. An explicit level must match the GPT variant in the final request to Devin. Unsupported levels, conflicting selections and payload rules that would change the level produce a request error before dispatch. Requests without an explicit level use the normal model defaults. Responses reports the level confirmed by Devin when available. A separate reasoning-token count is returned only when the provider supplies a valid count, including an explicit zero.

@@ -496,6 +496,74 @@ func TestDevinStructuredOutputProtocols(t *testing.T) {
 	}
 }
 
+func TestDevinJSONObjectOnOptedInChannel(t *testing.T) {
+	header := http.Header{"X-Aporto-Flash-Json-Guard": {"early-v1"}}
+	if !helps.DevinFlashGuardMatches(header) {
+		t.Skip("requires isolated synthetic channel marker digest linked at test time")
+	}
+	for _, wire := range []struct {
+		format  sdktranslator.Format
+		payload string
+	}{
+		{sdktranslator.FormatOpenAI, `{"messages":[{"role":"user","content":"Return JSON"}],"response_format":{"type":"json_object"}}`},
+		{sdktranslator.FormatOpenAIResponse, `{"input":"Return JSON","text":{"format":{"type":"json_object"}}}`},
+	} {
+		for _, streaming := range []bool{false, true} {
+			for _, test := range []struct {
+				name, content string
+				optedIn, ok   bool
+			}{
+				{"object", `{"answer":9007199254740993}`, true, true},
+				{"array", `[{"answer":1}]`, true, false},
+				{"truncated", `{"answer":`, true, false},
+				{"multiple values", `{} {}`, true, false},
+				{"unmarked channel", `[{"answer":1}]`, false, true},
+			} {
+				t.Run(fmt.Sprintf("%s/stream=%t/%s", wire.format, streaming, test.name), func(t *testing.T) {
+					rt := roundTripperFunc(func(*http.Request) (*http.Response, error) {
+						body := devinSchemaNativeTurn(test.content, "", 0, "{}")
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body))}, nil
+					})
+					ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", rt)
+					e := NewDevinExecutor(&config.Config{})
+					auth := &cliproxyauth.Auth{Provider: "devin", Attributes: map[string]string{"api_key": "offline-fixture"}}
+					req := cliproxyexecutor.Request{Model: "devin/gemini-3-8-flash-medium", Payload: []byte(wire.payload)}
+					opts := cliproxyexecutor.Options{SourceFormat: wire.format, OriginalRequest: req.Payload, Stream: streaming}
+					if test.optedIn {
+						opts.Headers = header.Clone()
+					}
+
+					var body []byte
+					var err error
+					if streaming {
+						stream, errStream := e.ExecuteStream(ctx, auth, req, opts)
+						require.NoError(t, errStream)
+						for chunk := range stream.Chunks {
+							body = append(body, chunk.Payload...)
+							if chunk.Err != nil {
+								err = chunk.Err
+							}
+						}
+					} else {
+						response, execErr := e.Execute(ctx, auth, req, opts)
+						body, err = response.Payload, execErr
+					}
+					if test.ok {
+						require.NoError(t, err)
+						require.NotEmpty(t, body)
+						assert.Contains(t, string(body), "answer")
+						return
+					}
+					var rejection helps.DevinStructuredOutputError
+					require.ErrorAs(t, err, &rejection)
+					assert.Equal(t, http.StatusUnprocessableEntity, rejection.StatusCode())
+					assert.Empty(t, body)
+				})
+			}
+		}
+	}
+}
+
 func TestDevinStructuredOutputNonStrictIsolation(t *testing.T) {
 	for _, format := range []sdktranslator.Format{sdktranslator.FormatOpenAI, sdktranslator.FormatOpenAIResponse} {
 		for _, strict := range []string{"false", "absent"} {
