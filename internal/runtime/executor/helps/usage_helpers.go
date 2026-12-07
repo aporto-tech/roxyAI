@@ -9,6 +9,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptrace"
 	"reflect"
 	"strings"
 	"sync"
@@ -886,9 +887,34 @@ type usageTTFTRoundTripper struct {
 }
 
 func (t usageTTFTRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := cliproxyexecutor.ClaimGenerationSend(req.Context()); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	if cliproxyexecutor.SingleAttempt(req.Context()) && req.GetBody != nil {
+		// A transport must not recreate an ambiguous generation POST.
+		req = req.Clone(req.Context())
+		req.GetBody = nil
+	}
+	counters := cliproxyexecutor.GenerationCountersFrom(req.Context())
+	if counters != nil {
+		trace := &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					counters.HTTPWrites.Add(1)
+				}
+			},
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 	cliproxyexecutor.MarkUpstreamAttempt(req.Context())
 	t.reporter.StartResponseTTFT()
 	resp, errRoundTrip := t.base.RoundTrip(req)
+	if counters != nil && resp != nil {
+		counters.HTTPResponses.Add(1)
+	}
 	if errRoundTrip != nil {
 		return resp, errRoundTrip
 	}

@@ -363,6 +363,9 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	}
 
 	defaultRequestRetry, maxRetryCredentials, maxWait := m.retrySettings()
+	if cliproxyexecutor.SingleAttempt(ctx) {
+		maxRetryCredentials = 1
+	}
 
 	var lastErr error
 	var preferredUpstreamErr error
@@ -393,7 +396,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 			continuitySession.priorAttemptSeen = true
 			return resp, nil
 		}
-		if isTerminalRequestStopError(errExec) {
+		if cliproxyexecutor.SingleAttempt(ctx) || isTerminalRequestStopError(errExec) {
 			return cliproxyexecutor.Response{}, unwrapExecutionBoundaryError(errExec)
 		}
 		if isCredentialTerminatedError(errExec) {
@@ -625,6 +628,9 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	}
 
 	defaultRequestRetry, maxRetryCredentials, maxWait := m.retrySettings()
+	if cliproxyexecutor.SingleAttempt(ctx) {
+		maxRetryCredentials = 1
+	}
 
 	var lastErr error
 	var preferredUpstreamErr error
@@ -670,7 +676,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			continuitySession.priorAttemptSeen = true
 			return result, nil
 		}
-		if isTerminalRequestStopError(errStream) {
+		if cliproxyexecutor.SingleAttempt(ctx) || isTerminalRequestStopError(errStream) {
 			// Keep stopped/terminated bootstrap failures as direct errors carrying
 			// upstream headers via streamHeaderError rather than streamErrorResult so
 			// outer bootstrap retries cannot replay an explicitly stopped request.
@@ -1297,6 +1303,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 		execCtx = m.newUpstreamAttemptContext(execCtx)
 
 		models, pooled, aliasResult, routing := m.preparedExecutionModelsWithAliasForRequest(execCtx, auth, routeModel, pickOpts.Headers)
+		if cliproxyexecutor.SingleAttempt(ctx) && len(models) > 1 {
+			models = models[:1]
+		}
 		if len(models) == 0 {
 			continue
 		}
@@ -1877,7 +1886,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 	var upstreamErr error
 	var roundTiming homeRetryRoundTiming
 	for {
-		allowSameAuthRetry := homeMode && homeSameAuthRetryPending && lastHomeAuthID != "" && homeSameAuthRetries[lastHomeAuthID] == 0
+		allowSameAuthRetry := !cliproxyexecutor.SingleAttempt(ctx) && homeMode && homeSameAuthRetryPending && lastHomeAuthID != "" && homeSameAuthRetries[lastHomeAuthID] == 0
 		if maxRetryCredentials > 0 && len(attempted) >= maxRetryCredentials && !allowSameAuthRetry {
 			if lastErr != nil {
 				preferredErr := preferredExecutionAttemptError(lastErr, upstreamErr)
@@ -2199,7 +2208,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		}
 		execOpts.Metadata = ensureCanonicalSessionMetadata(execOpts.Metadata, execOpts.Headers, payload)
 		execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
-		if homeMode && len(models) > 1 {
+		if (homeMode || cliproxyexecutor.SingleAttempt(ctx)) && len(models) > 1 {
 			models = models[:1]
 			pooled = false
 		}

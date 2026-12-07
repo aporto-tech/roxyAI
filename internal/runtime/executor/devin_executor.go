@@ -284,6 +284,7 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		errData, errRead := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
+		helps.CaptureDevinMCP403Diagnostic(httpReq.Context(), httpResp.StatusCode, errData, "http_error")
 		helps.AppendAPIResponseChunk(ctx, e.cfg, errData)
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
@@ -291,7 +292,8 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, newDevinStatusErrorForAuth(httpResp.StatusCode, httpResp.Header, errData, auth)
 	}
 
-	interactionsJSON, respLog, errConsume := consumeDevinFramesToInteractionsForAuth(httpResp.Body, req.Model, chatModelUID, auth, helps.ApplyPatchOriginalRequest(req, opts))
+	structured, _ := httpReq.Context().Value(helps.DevinStructuredOutputContextKey{}).(*helps.DevinStructuredOutput)
+	interactionsJSON, respLog, errConsume := consumeDevinFramesToInteractionsWithOutputContext(httpReq.Context(), httpResp.Body, req.Model, chatModelUID, auth, structured, helps.ApplyPatchOriginalRequest(req, opts))
 	if respLog != nil || len(interactionsJSON) > 0 {
 		logRespBody := helps.BuildDevinUpstreamResponseLogBody(respLog, interactionsJSON)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, logRespBody)
@@ -305,7 +307,8 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		if len(original) == 0 {
 			original = req.Payload
 		}
-		if helps.ApplyPatchRequested(original) {
+		var structuredErr helps.DevinStructuredOutputError
+		if !errors.As(errConsume, &structuredErr) && helps.ApplyPatchRequested(original) {
 			var patchErr statusErr
 			if errors.As(errConsume, &patchErr) && patchErr.diagnostic != "" {
 				if respLog != nil && respLog.Usage != nil {
@@ -342,6 +345,11 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 
 	targetFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
+	if helps.DevinReasoningExcluded(helps.ApplyPatchOriginalRequest(req, opts)) {
+		responseDoc := ojson.NewDoc(interactionsJSON)
+		helps.ExcludeDevinReasoningDoc(responseDoc, nil)
+		interactionsJSON = responseDoc.Bytes()
+	}
 	var param any
 	out := sdktranslator.TranslateNonStream(ctx, sdktranslator.FormatInteractions, targetFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), req.Payload, interactionsJSON, &param)
 	if helps.ApplyPatchTranslationError(param) != nil || len(out) == 0 {
@@ -355,8 +363,14 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return cliproxyexecutor.Response{}, patchErr
 	}
 	reporter.Publish(ctx, helps.ParseInteractionsUsage(interactionsJSON))
-	if targetFormat == sdktranslator.FormatOpenAIResponse {
-		out = helps.FinalizeDevinResponsesUsage(out, helps.DevinOpenAIReasoningEffort(chatModelUID))
+	if respLog != nil {
+		_, _, gpt := helps.DevinGPTModel(thinking.ParseSuffix(req.Model).ModelName)
+		family := ""
+		if gpt {
+			family, _, _ = helps.DevinGPTModel(chatModelUID)
+		}
+		out = helps.FinalizeDevinUsage(out, targetFormat, respLog.Usage, family)
+		structured.ReportJSONControlSuccess(respLog.Usage)
 	}
 	return cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}, nil
 }
@@ -405,6 +419,7 @@ func (e *DevinExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		errData, errRead := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
+		helps.CaptureDevinMCP403Diagnostic(httpReq.Context(), httpResp.StatusCode, errData, "http_error")
 		_ = httpResp.Body.Close()
 		helps.AppendAPIResponseChunk(ctx, e.cfg, errData)
 		if errRead != nil {
@@ -416,7 +431,7 @@ func (e *DevinExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	out := make(chan cliproxyexecutor.StreamChunk)
 	responseFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
 
-	streamCtx, cancelStream := context.WithCancel(ctx)
+	streamCtx, cancelStream := context.WithCancel(httpReq.Context())
 
 	go func() {
 		<-streamCtx.Done()
@@ -432,7 +447,8 @@ func (e *DevinExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 			}
 		}()
 
-		e.streamDevinFramesForAuth(streamCtx, httpResp.Body, req, opts, chatModelUID, responseFormat, reporter, out, auth)
+		structured, _ := httpReq.Context().Value(helps.DevinStructuredOutputContextKey{}).(*helps.DevinStructuredOutput)
+		e.streamDevinFramesForAuth(streamCtx, httpResp.Body, req, opts, chatModelUID, responseFormat, reporter, out, auth, structured)
 	}()
 
 	return &cliproxyexecutor.StreamResult{
@@ -445,6 +461,11 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 	apiKey, baseURL, deviceSeed := devinAuthCredentials(auth)
 	if apiKey == "" {
 		return nil, "", nil, fmt.Errorf("devin credentials missing: api_key or session_token required")
+	}
+
+	explicitEffort, errEffort := helps.ExplicitDevinGPTEffort(req.Model, helps.ApplyPatchOriginalRequest(req, opts), opts.SourceFormat)
+	if errEffort != nil {
+		return nil, "", nil, errEffort
 	}
 
 	payload := req.Payload
@@ -462,11 +483,50 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 		}
 		payload = translated.Body
 	}
+	payloadDoc := ojson.NewDoc(payload)
+	sampling, disableReasoning, errConfig := helps.ApplyDevinRequestConfig(payloadDoc, req.Payload, opts.SourceFormat)
+	if errConfig != nil {
+		return nil, "", nil, statusErr{code: http.StatusBadRequest, msg: errConfig.Error()}
+	}
+	payload = payloadDoc.Bytes()
 	systemPrompt, prompts, tools, temp, maxTokens, sessionID, cascadeID, thinkingLevel, budgetTokens := parseInteractionsPayload(payload, opts.OriginalRequest)
+	if temp != nil && *temp == 0 {
+		original := ojson.ParseBytes(helps.ApplyPatchOriginalRequest(req, opts))
+		requestedTemp := original.Get("temperature")
+		if isInteractionsSource {
+			genCfg := original.Get("generation_config")
+			if !genCfg.Exists() {
+				genCfg = original.Get("generationConfig")
+			}
+			if configured := genCfg.Get("temperature"); configured.Exists() {
+				requestedTemp = configured
+			}
+		}
+		if requestedTemp.Type == ojson.Number {
+			mantissa := requestedTemp.Raw
+			if exponent := strings.IndexAny(mantissa, "eE"); exponent >= 0 {
+				mantissa = mantissa[:exponent]
+			}
+			// Match exact numeric zero; float underflow and null are not zero requests.
+			if strings.Trim(mantissa, "-0.") == "" {
+				*temp = 0.01
+			}
+		}
+	}
+	structured, errStructured := helps.ParseDevinStructuredOutput(payload, tools)
+	if errStructured != nil {
+		return nil, "", nil, errStructured
+	}
+	if structured != nil {
+		systemPrompt += "\n\n" + structured.Instruction
+		ctx = context.WithValue(ctx, helps.DevinStructuredOutputContextKey{}, structured)
+	}
 	// Translation drops Claude effort directives and keeps only the top-level
 	// effort, which directive-sending clients pin to a cache placeholder.
 	if opts.SourceFormat == sdktranslator.FormatClaude {
-		if directive := thinking.ClaudeEffortDirective(req.Payload); directive != "" {
+		if explicitEffort != "" {
+			thinkingLevel = explicitEffort
+		} else if directive := thinking.ClaudeEffortDirective(req.Payload); directive != "" {
 			thinkingLevel = directive
 		}
 	}
@@ -486,7 +546,24 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 	}
 
 	chatModelUID := helps.ResolveDevinChatModelUID(req.Model, thinkingLevel, budgetTokens)
+	if disableReasoning {
+		modelName := strings.ReplaceAll(strings.TrimPrefix(strings.ToLower(baseModel), "devin/"), ".", "-")
+		modelInfo := registry.LookupDevinModel(modelName)
+		supportsNone := false
+		if modelInfo != nil && modelInfo.Thinking != nil {
+			for _, level := range modelInfo.Thinking.Levels {
+				if level == "none" {
+					supportsNone = true
+					break
+				}
+			}
+		}
+		if !supportsNone || (!strings.HasSuffix(chatModelUID, "-none") && !strings.Contains(chatModelUID, "-none-")) {
+			return nil, "", nil, statusErr{code: http.StatusBadRequest, msg: "The selected model cannot honor reasoning.enabled:false"}
+		}
+	}
 
+	helps.NormalizeDevinFlashToolSchemas(chatModelUID, opts.Headers, tools)
 	helps.RestoreDevinToolCallIDs(prompts)
 	matcher := e.getSensitiveWordMatcher()
 
@@ -502,6 +579,7 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 		sessionID,
 		cascadeID,
 		matcher,
+		sampling,
 	)
 
 	sanitizedSystemPrompt := systemPrompt
@@ -530,9 +608,32 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 	if errPayload != nil {
 		return nil, "", nil, errPayload
 	}
+	finalUID := ojson.GetBytesNoCopy(logBody, "model").String()
+	if explicitEffort != "" {
+		if errEffort := helps.ValidateDevinGPTEffort(chatModelUID, explicitEffort); errEffort != nil {
+			return nil, "", nil, errEffort
+		}
+		if errEffort := helps.ValidateDevinGPTEffort(finalUID, explicitEffort); errEffort != nil {
+			return nil, "", nil, errEffort
+		}
+		selectedFamily, _, _ := helps.DevinGPTModel(chatModelUID)
+		finalFamily, _, _ := helps.DevinGPTModel(finalUID)
+		if finalFamily != selectedFamily {
+			return nil, "", nil, helps.DevinReasoningError{Message: "The configured model conflicts with the explicitly selected model"}
+		}
+	}
+	if structured != nil {
+		structured.SetUpstreamModel(ojson.GetBytesNoCopy(logBody, "model").String(), opts.Headers)
+		structured.SetDiagnosticRequestContext(ctx)
+		structured.ObserveFinalDevinRequest(protoBytes)
+	}
+	if disableReasoning && explicitEffort == "" && finalUID != chatModelUID {
+		return nil, "", nil, statusErr{code: http.StatusBadRequest, msg: "The configured model conflicts with reasoning.enabled:false"}
+	}
 
 	framed := helps.WrapConnectEnvelope(protoBytes)
 	url := strings.TrimRight(baseURL, "/") + helps.DevinChatPath
+	ctx = helps.BindDevinMCP403Diagnostic(ctx, req.Model, ojson.GetBytesNoCopy(logBody, "model").String(), opts.Headers)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(framed))
 	if err != nil {
@@ -542,8 +643,9 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 	if err := e.PrepareRequest(httpReq, auth); err != nil {
 		return nil, "", nil, err
 	}
+	structured.SetJSONControlTrace(httpReq.Header.Get("Sentry-Trace"))
 
-	return httpReq, chatModelUID, logBody, nil
+	return httpReq, finalUID, logBody, nil
 }
 
 const maxDevinToolCalls = 128
@@ -573,7 +675,19 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	reporter *helps.UsageReporter,
 	out chan<- cliproxyexecutor.StreamChunk,
 	auth *cliproxyauth.Auth,
+	structuredOutput ...*helps.DevinStructuredOutput,
 ) {
+	var structured *helps.DevinStructuredOutput
+	if len(structuredOutput) > 0 {
+		structured = structuredOutput[0]
+	}
+	structured.BeginWireObservation()
+	structured.BeginDeepObservation()
+	prefixGuard := structured.NewJSONPrefixGuard(opts.Headers)
+	defer prefixGuard.Close()
+	interactionID := fmt.Sprintf("interaction_%s", uuid.New().String()[:12])
+	normalizer := structured.NewJSONControlNormalizer(interactionID)
+	var normalizedContent strings.Builder
 	completedPublished := false
 	if reporter != nil {
 		if chatModelUID != "" {
@@ -581,7 +695,6 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		}
 		defer reporter.EnsurePublished(ctx)
 	}
-	interactionID := fmt.Sprintf("interaction_%s", uuid.New().String()[:12])
 	stepIndex := 0
 	thoughtStarted := false
 	contentStarted := false
@@ -602,6 +715,12 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	contentBuf := &helps.UTF8SplitBuffer{}
 	var accumulatedThinking strings.Builder
 	var accumulatedContent strings.Builder
+	_, _, gpt := helps.DevinGPTModel(thinking.ParseSuffix(req.Model).ModelName)
+	gpt = gpt && responseFormat == sdktranslator.FormatOpenAIResponse
+	reasoningFamily := ""
+	if gpt {
+		reasoningFamily, _, _ = helps.DevinGPTModel(chatModelUID)
+	}
 	var finalUsage *helps.DevinUsage
 	var accumulatedSignature []byte
 	var signatureType string
@@ -609,6 +728,8 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	// Devin reports authoritative cache-aware token usage in its response frames,
 	// so do not seed message_start with a full-input estimate.
 	originalReq := helps.ApplyPatchOriginalRequest(req, opts)
+	hideReasoning := helps.DevinReasoningExcluded(originalReq)
+	hiddenThoughtSteps := make(map[int64]bool)
 	patchRequested := helps.ApplyPatchRequested(originalReq)
 	var translateParam any
 	helps.InitializeApplyPatchStream(ctx, sdktranslator.FormatInteractions, responseFormat, req.Model, originalReq, req.Payload, &translateParam)
@@ -646,8 +767,21 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			appendStreamResponseSummary(fmt.Sprintf("read_error: %v", ctx.Err()))
 		}
 	}()
-	reasoningEffort := helps.DevinOpenAIReasoningEffort(chatModelUID)
 	var emitInteractionsEvent func(rawJSON []byte) bool
+	var bufferedEvents [][]byte
+	bufferedBytes := 0
+	structuredValidated := false
+	strippedFence := false
+	structuredTools := make(map[int]helps.DevinToolCall)
+	emitStreamError := func(err error) {
+		if err == nil {
+			return
+		}
+		select {
+		case out <- cliproxyexecutor.StreamChunk{Err: err}:
+		case <-ctx.Done():
+		}
+	}
 	emitInteractionsEvent = func(rawJSON []byte) bool {
 		if translationFailed {
 			return false
@@ -659,6 +793,26 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 
 		eventType := ojson.GetBytesNoCopy(trimmed, "event_type").String()
 		isFailedEvent := eventType == "response.failed" || eventType == "interaction.failed"
+		if structured != nil && !structuredValidated {
+			if ctx.Err() != nil || isFailedEvent {
+				return ctx.Err() == nil
+			}
+			bufferedBytes += len(trimmed)
+			if bufferedBytes > helps.DevinStructuredOutputBufferLimit || len(bufferedEvents) >= 8192 {
+				structured.CaptureStrictTerminalFailure("stream_buffer_limit")
+				limitErr := helps.DevinStructuredOutputError{Output: true, Reason: "stream buffer limit exceeded"}
+				publishDevinUsageFailure(ctx, reporter, finalUsage, limitErr)
+				appendStreamResponseSummary("structured_output_limit")
+				emitStreamError(limitErr)
+				return false
+			}
+			if eventType == "step.start" && ojson.GetBytesNoCopy(trimmed, "step.type").String() == "function_call" {
+				idx := int(ojson.GetBytesNoCopy(trimmed, "index").Int())
+				structuredTools[idx] = helps.DevinToolCall{Name: ojson.GetBytesNoCopy(trimmed, "step.name").String()}
+			}
+			bufferedEvents = append(bufferedEvents, bytes.Clone(trimmed))
+			return true
+		}
 
 		if ctx.Err() != nil && !isFailedEvent {
 			return false
@@ -688,6 +842,13 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			helps.AppendAPIResponseChunk(ctx, e.cfg, []byte("=== INTERMEDIATE INTERACTIONS STREAM ===\n"))
 		}
 		helps.AppendAPIResponseChunk(ctx, e.cfg, append(append([]byte{}, trimmed...), '\n'))
+		if hideReasoning {
+			responseDoc := ojson.NewDoc(trimmed)
+			if helps.ExcludeDevinReasoningDoc(responseDoc, hiddenThoughtSteps) {
+				return true
+			}
+			trimmed = responseDoc.Bytes()
+		}
 
 		if responseFormat == sdktranslator.FormatInteractions {
 			frame := []byte(fmt.Sprintf("data: %s\n\n", string(trimmed)))
@@ -718,8 +879,8 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			appendStreamResponseSummary("apply_patch_error")
 		}
 		for _, line := range lines {
-			if responseFormat == sdktranslator.FormatOpenAIResponse && !patchFailed {
-				line = helps.FinalizeDevinResponsesUsage(line, reasoningEffort)
+			if !patchFailed {
+				line = helps.FinalizeDevinUsage(line, responseFormat, finalUsage, reasoningFamily)
 			}
 			select {
 			case out <- cliproxyexecutor.StreamChunk{Payload: line}:
@@ -732,16 +893,6 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			return false
 		}
 		return true
-	}
-
-	emitStreamError := func(err error) {
-		if err == nil {
-			return
-		}
-		select {
-		case out <- cliproxyexecutor.StreamChunk{Err: err}:
-		case <-ctx.Done():
-		}
 	}
 
 	thoughtStepIndex := -1
@@ -1057,6 +1208,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	}
 
 	// 2. Consume streaming Connect-proto frames
+	structuredFrameBytes := 0
 	for {
 		flag, payload, errRead := helps.ReadConnectFrame(body)
 		if errRead != nil {
@@ -1068,11 +1220,24 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			break
 		}
 		streamFrameCount++
+		structured.ObserveDeepFrame(flag, payload)
+		structuredFrameBytes += len(payload)
+		if structured != nil && (structuredFrameBytes > helps.DevinStructuredOutputBufferLimit || streamFrameCount > 8192) {
+			structured.CaptureStrictTerminalFailure("output_limit")
+			limitErr := helps.DevinStructuredOutputError{Output: true, Reason: "upstream output limit exceeded"}
+			publishDevinUsageFailure(ctx, reporter, finalUsage, limitErr)
+			appendStreamResponseSummary("structured_output_limit")
+			emitStreamError(limitErr)
+			return
+		}
+
+		structured.ObserveWireFrame(flag, payload)
 
 		// EOS Trailer
 		if flag&helps.ConnectFlagEndStream != 0 {
 			code, errTrailer := helps.ParseDevinTrailerError(payload)
 			if errTrailer != nil {
+				helps.CaptureDevinMCP403Diagnostic(ctx, code, payload, "connect_end_stream")
 				trailerStatus := fmt.Sprintf("trailer_error(%d): %s", code, errTrailer.Error())
 				if patchDiagnostics.HasPatchActivity() {
 					patchErr := applyPatchErr("devin_trailer_error")
@@ -1119,6 +1284,13 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 
 		frameRes, errParse := helps.ParseDevinFrame(payload)
 		if errParse != nil {
+			if structured != nil {
+				structured.CaptureStrictTerminalFailure("malformed_upstream_frame")
+				parseErr := helps.DevinStructuredOutputError{Output: true, Reason: "malformed upstream frame"}
+				publishDevinUsageFailure(ctx, reporter, finalUsage, parseErr)
+				emitStreamError(parseErr)
+				return
+			}
 			log.Debugf("devin executor: parse frame error: %v", errParse)
 			continue
 		}
@@ -1142,8 +1314,9 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 				if frameRes.Usage.CachedTokens > 0 {
 					finalUsage.CachedTokens = frameRes.Usage.CachedTokens
 				}
-				if frameRes.Usage.CacheWriteTokens > 0 {
+				if frameRes.Usage.CacheWriteTokensReported || frameRes.Usage.CacheWriteTokens > 0 {
 					finalUsage.CacheWriteTokens = frameRes.Usage.CacheWriteTokens
+					finalUsage.CacheWriteTokensReported = frameRes.Usage.CacheWriteTokensReported
 				}
 				if frameRes.Usage.RequestID != "" {
 					finalUsage.RequestID = frameRes.Usage.RequestID
@@ -1164,7 +1337,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 				}
 			}
 		}
-		finalUsage = helps.MergeDevinDimensionUsage(finalUsage, frameRes.ResponseDimensionGroups)
+		finalUsage = helps.MergeDevinDimensions(finalUsage, frameRes.ResponseDimensionGroups, gpt)
 		if len(frameRes.DeltaSignature) > 0 {
 			accumulatedSignature = append(accumulatedSignature, frameRes.DeltaSignature...)
 		}
@@ -1271,7 +1444,33 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		// Emit content text delta
 		if frameRes.ContentText != "" {
 			accumulatedContent.WriteString(frameRes.ContentText)
-			chunk := contentBuf.Feed([]byte(frameRes.ContentText))
+			visible, errNormalize := normalizer.Feed(frameRes.ContentText)
+			if errNormalize != nil {
+				structured.CaptureStrictTerminalFailure("normalized_output_limit")
+				publishDevinUsageFailure(ctx, reporter, finalUsage, errNormalize)
+				emitStreamError(errNormalize)
+				return
+			}
+			if normalizer != nil {
+				normalizedContent.WriteString(visible)
+			}
+			if prefixGuard.Feed(visible) {
+				structured.CompareWireContent(accumulatedContent.String())
+				if normalizer.Changed() {
+					// Normalized offsets do not identify bytes in the raw wire diagnostic.
+					structured.CaptureStrictTerminalFailure("normalized_json_prefix_invalid")
+				} else {
+					structured.CaptureEarlyJSONFailure(prefixGuard, streamFrameCount)
+				}
+				errInvalid := prefixGuard.Rejection()
+				normalizer.ReportOutcome(false, finalUsage)
+				publishDevinUsageFailure(ctx, reporter, finalUsage, errInvalid)
+				helps.RecordAPIResponseError(ctx, e.cfg, errInvalid)
+				summaryWritten = true // The pre-EOS diagnostic contains metadata only.
+				emitStreamError(errInvalid)
+				return
+			}
+			chunk := contentBuf.Feed([]byte(visible))
 			if chunk != "" {
 				if thoughtStarted && (!streamContentEarly || len(pendingActions) > 0) {
 					capturedChunk := chunk
@@ -1407,6 +1606,52 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		completionStatus = "incomplete"
 		completionFinishReason = "content_filter"
 	}
+	if structured != nil {
+		toolCalls := make([]helps.DevinToolCall, 0, len(structuredTools))
+		for _, call := range structuredTools {
+			toolCalls = append(toolCalls, call)
+		}
+		structured.CompareWireContent(accumulatedContent.String())
+		visible := accumulatedContent.String()
+		if normalizer != nil {
+			visible = normalizedContent.String()
+		}
+		start, end, errValidate := structured.ValidatedStreamTextRange(visible, toolCalls, completionFinishReason, prefixGuard, accumulatedContent.String())
+		if errValidate == nil && normalizer.Changed() && completionFinishReason != "" {
+			structured.CaptureStrictTerminalFailure("incomplete_normalized_output")
+			errValidate = helps.DevinStructuredOutputError{Output: true, Reason: "incomplete output cannot be repaired"}
+		}
+		if errValidate != nil {
+			normalizer.ReportOutcome(false, finalUsage)
+			publishDevinUsageFailure(ctx, reporter, finalUsage, errValidate)
+			helps.RecordAPIResponseError(ctx, e.cfg, errValidate)
+			appendStreamResponseSummary("structured_output_invalid")
+			emitStreamError(errValidate)
+			return
+		}
+		structuredValidated = true
+		strippedFence = start != 0 || end != len(visible)
+		textOffset := 0
+		for _, event := range bufferedEvents {
+			if strippedFence && ojson.GetBytesNoCopy(event, "delta.type").String() == "text" {
+				text := ojson.GetBytesNoCopy(event, "delta.text").String()
+				left, right := max(0, start-textOffset), min(len(text), end-textOffset)
+				textOffset += len(text)
+				if left >= right {
+					continue
+				}
+				if left != 0 || right != len(text) {
+					doc := ojson.NewDoc(event)
+					_ = doc.Set("delta.text", text[left:right])
+					event = doc.Bytes()
+				}
+			}
+			if !emitInteractionsEvent(event) {
+				return
+			}
+		}
+		bufferedEvents = nil
+	}
 
 	completedDoc := ojson.NewDoc([]byte(`{"event_type":"interaction.completed","interaction":{"id":"","model":"","status":"completed","usage":{"total_input_tokens":0,"total_output_tokens":0,"total_cached_tokens":0}}}`))
 	_ = completedDoc.Set("interaction.id", interactionID)
@@ -1423,10 +1668,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		_ = completedDoc.Set("interaction.usage.total_input_tokens", totalInput)
 		_ = completedDoc.Set("interaction.usage.total_output_tokens", totalOutput)
 		_ = completedDoc.Set("interaction.usage.total_cached_tokens", finalUsage.CachedTokens)
-		if finalUsage.ReasoningTokens != nil {
-			_ = completedDoc.Set("interaction.usage.reasoning_tokens", *finalUsage.ReasoningTokens)
-		}
-		if finalUsage.CacheWriteTokens > 0 {
+		if finalUsage.CacheWriteTokensReported || finalUsage.CacheWriteTokens > 0 {
 			_ = completedDoc.Set("interaction.usage.cache_write_tokens", finalUsage.CacheWriteTokens)
 		}
 		_ = completedDoc.Set("interaction.usage.total_tokens", totalTokens)
@@ -1442,8 +1684,9 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	if detail, okUsage := helps.ParseInteractionsStreamUsage(completedEvent); okUsage && reporter != nil {
 		reporter.Publish(ctx, detail)
 	}
+	normalizer.ReportOutcome(true, finalUsage)
 
-	if finalUsage != nil || len(accumulatedSignature) > 0 {
+	if strippedFence || finalUsage != nil || len(accumulatedSignature) > 0 {
 		appendStreamResponseSummary("completed")
 	}
 
@@ -1482,7 +1725,19 @@ func consumeDevinFramesToInteractions(body io.Reader, model, chatModelUID string
 }
 
 func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID string, auth *cliproxyauth.Auth, original ...[]byte) ([]byte, *helps.DevinUpstreamResponseLog, error) {
+	return consumeDevinFramesToInteractionsWithOutput(body, model, chatModelUID, auth, nil, original...)
+}
+
+func consumeDevinFramesToInteractionsWithOutput(body io.Reader, model, chatModelUID string, auth *cliproxyauth.Auth, structured *helps.DevinStructuredOutput, original ...[]byte) ([]byte, *helps.DevinUpstreamResponseLog, error) {
+	return consumeDevinFramesToInteractionsWithOutputContext(context.Background(), body, model, chatModelUID, auth, structured, original...)
+}
+
+func consumeDevinFramesToInteractionsWithOutputContext(ctx context.Context, body io.Reader, model, chatModelUID string, auth *cliproxyauth.Auth, structured *helps.DevinStructuredOutput, original ...[]byte) ([]byte, *helps.DevinUpstreamResponseLog, error) {
+	structured.BeginDeepObservation()
+	structured.BeginWireObservation()
 	interactionID := fmt.Sprintf("interaction_%s", uuid.New().String()[:12])
+	normalizer := structured.NewJSONControlNormalizer(interactionID)
+	var rawContent strings.Builder
 	var preToolTextParts []string
 	var postToolTextParts []string
 	var thinkingParts []string
@@ -1525,7 +1780,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 		return res
 	}
 
-	getAllContentText := func() string {
+	getVisibleContentText := func() string {
 		var sb strings.Builder
 		for _, s := range preToolTextParts {
 			sb.WriteString(s)
@@ -1535,7 +1790,14 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 		}
 		return sb.String()
 	}
+	getAllContentText := func() string {
+		if normalizer != nil {
+			return rawContent.String()
+		}
+		return getVisibleContentText()
+	}
 
+	_, _, gpt := helps.DevinGPTModel(thinking.ParseSuffix(model).ModelName)
 	var finalUsage *helps.DevinUsage
 	var accumulatedSignature []byte
 	var signatureType string
@@ -1544,6 +1806,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 	seenUnknown := make(map[int]bool)
 	framesCount := 0
 	sawEOS := false
+	structuredFrameBytes := 0
 
 	for {
 		flag, payload, errRead := helps.ReadConnectFrame(body)
@@ -1574,10 +1837,18 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 			return nil, respLog, newDevinTruncatedStreamError(fmt.Sprintf("devin upstream stream read error: %v", errRead), errRead)
 		}
 		framesCount++
+		structured.ObserveDeepFrame(flag, payload)
+		structuredFrameBytes += len(payload)
+		if structured != nil && (structuredFrameBytes > helps.DevinStructuredOutputBufferLimit || framesCount > 8192) {
+			structured.CaptureStrictTerminalFailure("output_limit")
+			return nil, &helps.DevinUpstreamResponseLog{Status: "structured_output_limit", Usage: finalUsage}, helps.DevinStructuredOutputError{Output: true, Reason: "upstream output limit exceeded"}
+		}
+		structured.ObserveWireFrame(flag, payload)
 
 		if flag&helps.ConnectFlagEndStream != 0 {
 			code, errTrailer := helps.ParseDevinTrailerError(payload)
 			if errTrailer != nil {
+				helps.CaptureDevinMCP403Diagnostic(ctx, code, payload, "connect_end_stream")
 				respLog := &helps.DevinUpstreamResponseLog{
 					Status:                fmt.Sprintf("trailer_error(%d): %s", code, errTrailer.Error()),
 					FramesCount:           framesCount,
@@ -1598,6 +1869,10 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 
 		frameRes, errParse := helps.ParseDevinFrame(payload)
 		if errParse != nil {
+			if structured != nil {
+				structured.CaptureStrictTerminalFailure("malformed_upstream_frame")
+				return nil, &helps.DevinUpstreamResponseLog{Status: "structured_output_invalid", Usage: finalUsage}, helps.DevinStructuredOutputError{Output: true, Reason: "malformed upstream frame"}
+			}
 			continue
 		}
 		if frameRes.StopReason != 0 {
@@ -1624,8 +1899,9 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 				if frameRes.Usage.CachedTokens > 0 {
 					finalUsage.CachedTokens = frameRes.Usage.CachedTokens
 				}
-				if frameRes.Usage.CacheWriteTokens > 0 {
+				if frameRes.Usage.CacheWriteTokensReported || frameRes.Usage.CacheWriteTokens > 0 {
 					finalUsage.CacheWriteTokens = frameRes.Usage.CacheWriteTokens
+					finalUsage.CacheWriteTokensReported = frameRes.Usage.CacheWriteTokensReported
 				}
 				if frameRes.Usage.RequestID != "" {
 					finalUsage.RequestID = frameRes.Usage.RequestID
@@ -1643,7 +1919,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 				}
 			}
 		}
-		finalUsage = helps.MergeDevinDimensionUsage(finalUsage, frameRes.ResponseDimensionGroups)
+		finalUsage = helps.MergeDevinDimensions(finalUsage, frameRes.ResponseDimensionGroups, gpt)
 		if len(frameRes.DeltaSignature) > 0 {
 			accumulatedSignature = append(accumulatedSignature, frameRes.DeltaSignature...)
 		}
@@ -1708,10 +1984,18 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 			}
 		}
 		if frameRes.ContentText != "" {
+			if normalizer != nil {
+				rawContent.WriteString(frameRes.ContentText)
+			}
+			visible, errNormalize := normalizer.Feed(frameRes.ContentText)
+			if errNormalize != nil {
+				structured.CaptureStrictTerminalFailure("normalized_output_limit")
+				return nil, &helps.DevinUpstreamResponseLog{Status: "structured_output_limit", Usage: finalUsage}, errNormalize
+			}
 			if len(toolBuilders) > 0 {
-				postToolTextParts = append(postToolTextParts, frameRes.ContentText)
+				postToolTextParts = append(postToolTextParts, visible)
 			} else {
-				preToolTextParts = append(preToolTextParts, frameRes.ContentText)
+				preToolTextParts = append(preToolTextParts, visible)
 			}
 		}
 	}
@@ -1798,6 +2082,37 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 		completionFinishReason = "content_filter"
 	}
 
+	respLog := &helps.DevinUpstreamResponseLog{
+		Status:                "completed",
+		FramesCount:           framesCount,
+		Content:               getAllContentText(),
+		Thinking:              strings.Join(thinkingParts, ""),
+		Signature:             string(accumulatedSignature),
+		SignatureType:         signatureType,
+		ToolCalls:             toolCalls,
+		Usage:                 finalUsage,
+		UnknownFields:         unknownFields,
+		ApplyPatchDiagnostics: patchDiagnostics,
+	}
+
+	structured.CompareWireContent(respLog.Content)
+	visible := getVisibleContentText()
+	start, end, errValidate := structured.ValidatedStreamTextRange(visible, toolCalls, completionFinishReason, nil, respLog.Content)
+	if errValidate == nil && normalizer.Changed() && completionFinishReason != "" {
+		structured.CaptureStrictTerminalFailure("incomplete_normalized_output")
+		errValidate = helps.DevinStructuredOutputError{Output: true, Reason: "incomplete output cannot be repaired"}
+	}
+	if errValidate != nil {
+		normalizer.ReportOutcome(false, finalUsage)
+		respLog.Status = "structured_output_invalid"
+		return nil, respLog, errValidate
+	}
+	if start != 0 || end != len(visible) {
+		// A repaired turn has no tool calls. Keep the raw text in respLog.
+		preToolTextParts = []string{visible[start:end]}
+		postToolTextParts = nil
+	}
+
 	outDoc := ojson.NewDoc([]byte(`{"id":"","model":"","status":"completed","steps":[],"usage":{"total_input_tokens":0,"total_output_tokens":0,"total_cached_tokens":0}}`))
 	_ = outDoc.Set("id", interactionID)
 	_ = outDoc.Set("model", model)
@@ -1875,30 +2190,12 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 		_ = outDoc.Set("usage.total_input_tokens", totalInput)
 		_ = outDoc.Set("usage.total_output_tokens", totalOutput)
 		_ = outDoc.Set("usage.total_cached_tokens", finalUsage.CachedTokens)
-		if finalUsage.ReasoningTokens != nil {
-			_ = outDoc.Set("usage.reasoning_tokens", *finalUsage.ReasoningTokens)
-		}
-		if finalUsage.CacheWriteTokens > 0 {
+		if finalUsage.CacheWriteTokensReported || finalUsage.CacheWriteTokens > 0 {
 			_ = outDoc.Set("usage.cache_write_tokens", finalUsage.CacheWriteTokens)
 		}
 		_ = outDoc.Set("usage.total_tokens", totalTokens)
 	}
-	out := outDoc.Bytes()
-
-	respLog := &helps.DevinUpstreamResponseLog{
-		Status:                "completed",
-		FramesCount:           framesCount,
-		Content:               getAllContentText(),
-		Thinking:              strings.Join(thinkingParts, ""),
-		Signature:             string(accumulatedSignature),
-		SignatureType:         signatureType,
-		ToolCalls:             toolCalls,
-		Usage:                 finalUsage,
-		UnknownFields:         unknownFields,
-		ApplyPatchDiagnostics: patchDiagnostics,
-	}
-
-	return out, respLog, nil
+	return outDoc.Bytes(), respLog, nil
 }
 
 func parseInteractionsPayload(payload, originalRequest []byte) (
@@ -3049,7 +3346,7 @@ func publishDevinUsageFailure(ctx context.Context, reporter *helps.UsageReporter
 	_ = usageDoc.Set("usage.total_input_tokens", totalInput)
 	_ = usageDoc.Set("usage.total_output_tokens", totalOutput)
 	_ = usageDoc.Set("usage.total_cached_tokens", u.CachedTokens)
-	if u.CacheWriteTokens > 0 {
+	if u.CacheWriteTokensReported || u.CacheWriteTokens > 0 {
 		_ = usageDoc.Set("usage.cache_write_tokens", u.CacheWriteTokens)
 	}
 	_ = usageDoc.Set("usage.total_tokens", totalInput+totalOutput)

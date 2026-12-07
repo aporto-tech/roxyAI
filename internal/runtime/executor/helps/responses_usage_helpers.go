@@ -10,16 +10,6 @@ import (
 // (defaulting reasoning_tokens to 0) and input_tokens_details (defaulting cached_tokens to 0).
 // It supports plain JSON payloads, single-line SSE data: lines, and multi-line SSE frames (e.g. event: ...\ndata: ...).
 func EnsureResponsesUsageDetails(payload []byte) []byte {
-	return ensureResponsesUsageDetails(payload, "")
-}
-
-// FinalizeDevinResponsesUsage adds the selected GPT effort to responses with usage.
-// For those variants a missing reasoning token count stays unknown.
-func FinalizeDevinResponsesUsage(payload []byte, selectedEffort string) []byte {
-	return ensureResponsesUsageDetails(payload, selectedEffort)
-}
-
-func ensureResponsesUsageDetails(payload []byte, selectedEffort string) []byte {
 	if len(payload) == 0 {
 		return payload
 	}
@@ -35,7 +25,7 @@ func ensureResponsesUsageDetails(payload []byte, selectedEffort string) []byte {
 			return payload
 		}
 		doc := ojson.NewDoc(trimmed)
-		if !ensureResponsesUsageDetailsDoc(doc, selectedEffort) {
+		if !EnsureResponsesUsageDetailsDoc(doc) {
 			return payload
 		}
 		return doc.Bytes()
@@ -64,7 +54,7 @@ func ensureResponsesUsageDetails(payload []byte, selectedEffort string) []byte {
 				continue
 			}
 			doc := ojson.NewDoc(dataPayload)
-			if ensureResponsesUsageDetailsDoc(doc, selectedEffort) {
+			if EnsureResponsesUsageDetailsDoc(doc) {
 				newPrefix := bytes.Clone(line[:prefixLen])
 				lines[i] = append(newPrefix, doc.Bytes()...)
 				modified = true
@@ -82,37 +72,39 @@ func ensureResponsesUsageDetails(payload []byte, selectedEffort string) []byte {
 // EnsureResponsesUsageDetailsDoc ensures that Responses usage objects in doc contain
 // output_tokens_details and input_tokens_details in place.
 func EnsureResponsesUsageDetailsDoc(doc *ojson.Doc) bool {
-	return ensureResponsesUsageDetailsDoc(doc, "")
-}
-
-func ensureResponsesUsageDetailsDoc(doc *ojson.Doc, selectedEffort string) bool {
 	if doc == nil || doc.Len() == 0 {
 		return false
 	}
 	if doc.Get("object").String() == "response.compaction" {
 		return false
 	}
-	changed1 := ensureUsageDetailsAtDoc(doc, "response.", selectedEffort)
-	changed2 := ensureUsageDetailsAtDoc(doc, "", selectedEffort)
+	changed1 := ensureUsageDetailsAtDoc(doc, "response.usage")
+	changed2 := ensureUsageDetailsAtDoc(doc, "usage")
 	return changed1 || changed2
 }
 
-func ensureUsageDetailsAtDoc(doc *ojson.Doc, responsePrefix, selectedEffort string) bool {
-	path := responsePrefix + "usage"
+func ensureUsageDetailsAtDoc(doc *ojson.Doc, path string) bool {
 	usageNode := doc.Get(path)
 	if !usageNode.Exists() || !usageNode.IsObject() {
 		return false
 	}
 
 	changed := false
-	if selectedEffort == "" {
-		outputDetails := usageNode.Get("output_tokens_details")
+	outputDetails := usageNode.Get("output_tokens_details")
+	if !outputDetails.Exists() {
+		if errSet := doc.Set(path+".output_tokens_details.reasoning_tokens", 0); errSet == nil {
+			changed = true
+		}
+	} else if outputDetails.Type == ojson.Null || !outputDetails.IsObject() {
+		if errSet := doc.SetRaw(path+".output_tokens_details", `{"reasoning_tokens":0}`); errSet == nil {
+			changed = true
+		}
+	} else {
 		reasoning := outputDetails.Get("reasoning_tokens")
-		switch {
-		case outputDetails.Exists() && !outputDetails.IsObject():
-			changed = doc.SetRaw(path+".output_tokens_details", `{"reasoning_tokens":0}`) == nil
-		case !reasoning.Exists() || reasoning.Type == ojson.Null:
-			changed = doc.Set(path+".output_tokens_details.reasoning_tokens", 0) == nil
+		if !reasoning.Exists() || reasoning.Type == ojson.Null {
+			if errSet := doc.Set(path+".output_tokens_details.reasoning_tokens", 0); errSet == nil {
+				changed = true
+			}
 		}
 	}
 
@@ -134,8 +126,5 @@ func ensureUsageDetailsAtDoc(doc *ojson.Doc, responsePrefix, selectedEffort stri
 		}
 	}
 
-	if selectedEffort != "" && doc.Get(responsePrefix+"reasoning.effort").String() != selectedEffort {
-		changed = doc.Set(responsePrefix+"reasoning.effort", selectedEffort) == nil || changed
-	}
 	return changed
 }

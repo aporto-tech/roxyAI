@@ -814,24 +814,24 @@ func TestParseDevinResponseDimensionGroups(t *testing.T) {
 	root = protowire.AppendTag(root, 28, protowire.BytesType)
 	root = protowire.AppendBytes(root, group)
 
-	usage, found := ParseDevinResponseDimensionGroups(root)
+	promptTokens, completionTokens, cachedTokens, found := ParseDevinResponseDimensionGroups(root)
 	if !found {
 		t.Fatal("expected found = true")
 	}
-	if usage.PromptTokens != 575 {
-		t.Errorf("usage.PromptTokens = %d, want 575", usage.PromptTokens)
+	if promptTokens != 575 {
+		t.Errorf("promptTokens = %d, want 575", promptTokens)
 	}
-	if usage.CompletionTokens != 5 {
-		t.Errorf("usage.CompletionTokens = %d, want 5", usage.CompletionTokens)
+	if completionTokens != 5 {
+		t.Errorf("completionTokens = %d, want 5", completionTokens)
 	}
-	if usage.CachedTokens != 128 {
-		t.Errorf("usage.CachedTokens = %d, want 128", usage.CachedTokens)
+	if cachedTokens != 128 {
+		t.Errorf("cachedTokens = %d, want 128", cachedTokens)
 	}
 
 	// Verify inner group directly (as extracted by ParseDevinFrame case 28)
-	inner, found2 := ParseDevinResponseDimensionGroups(group)
-	if !found2 || inner.PromptTokens != 575 || inner.CompletionTokens != 5 || inner.CachedTokens != 128 {
-		t.Errorf("inner group ParseDevinResponseDimensionGroups = (%d,%d,%d,%t), want (575,5,128,true)", inner.PromptTokens, inner.CompletionTokens, inner.CachedTokens, found2)
+	p2, c2, ca2, found2 := ParseDevinResponseDimensionGroups(group)
+	if !found2 || p2 != 575 || c2 != 5 || ca2 != 128 {
+		t.Errorf("inner group ParseDevinResponseDimensionGroups = (%d,%d,%d,%t), want (575,5,128,true)", p2, c2, ca2, found2)
 	}
 
 	// Verify multi-group where unrelated group precedes Token Usage
@@ -839,9 +839,9 @@ func TestParseDevinResponseDimensionGroups(t *testing.T) {
 	latencyGroup = protowire.AppendTag(latencyGroup, 1, protowire.BytesType)
 	latencyGroup = protowire.AppendString(latencyGroup, "Latency Metrics")
 
-	combined, found3 := ParseDevinResponseDimensionGroups(latencyGroup, group)
-	if !found3 || combined.PromptTokens != 575 || combined.CompletionTokens != 5 || combined.CachedTokens != 128 {
-		t.Errorf("multi-group ParseDevinResponseDimensionGroups = (%d,%d,%d,%t), want (575,5,128,true)", combined.PromptTokens, combined.CompletionTokens, combined.CachedTokens, found3)
+	p3, c3, ca3, found3 := ParseDevinResponseDimensionGroups(latencyGroup, group)
+	if !found3 || p3 != 575 || c3 != 5 || ca3 != 128 {
+		t.Errorf("multi-group ParseDevinResponseDimensionGroups = (%d,%d,%d,%t), want (575,5,128,true)", p3, c3, ca3, found3)
 	}
 }
 
@@ -854,9 +854,9 @@ func TestParseDevinResponseDimensionGroups_UnrelatedGroup(t *testing.T) {
 	root = protowire.AppendTag(root, 28, protowire.BytesType)
 	root = protowire.AppendBytes(root, group)
 
-	usage, found := ParseDevinResponseDimensionGroups(root)
+	promptTokens, completionTokens, cachedTokens, found := ParseDevinResponseDimensionGroups(root)
 	if found {
-		t.Errorf("expected no metrics for an unrelated group, got %+v", usage)
+		t.Errorf("expected found = false for unrelated group, got true with prompt=%d, comp=%d, cached=%d", promptTokens, completionTokens, cachedTokens)
 	}
 }
 

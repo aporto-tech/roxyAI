@@ -85,6 +85,19 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 	return errSend
 }
 
+func writeCodexGeneration(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
+	if err := cliproxyexecutor.ClaimGenerationSend(ctx); err != nil {
+		return err
+	}
+	err := writeCodexWebsocketMessage(sess, conn, payload)
+	if err == nil {
+		if counters := cliproxyexecutor.GenerationCountersFrom(ctx); counters != nil {
+			counters.WebSocketWrites.Add(1)
+		}
+	}
+	return err
+}
+
 func writeCodexWebsocketMessage(sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
 	return writeWebsocketPayloadMessage("codex", sess, conn, payload)
 }
