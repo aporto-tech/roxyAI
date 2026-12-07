@@ -10,15 +10,16 @@ import (
 // (defaulting reasoning_tokens to 0) and input_tokens_details (defaulting cached_tokens to 0).
 // It supports plain JSON payloads, single-line SSE data: lines, and multi-line SSE frames (e.g. event: ...\ndata: ...).
 func EnsureResponsesUsageDetails(payload []byte) []byte {
-	return ensureResponsesUsageDetails(payload, true)
+	return ensureResponsesUsageDetails(payload, "")
 }
 
-// EnsureResponsesInputUsageDetails fills in cached_tokens and leaves output token details as reported.
-func EnsureResponsesInputUsageDetails(payload []byte) []byte {
-	return ensureResponsesUsageDetails(payload, false)
+// FinalizeDevinResponsesUsage adds the selected GPT effort to responses with usage.
+// For those variants a missing reasoning token count stays unknown.
+func FinalizeDevinResponsesUsage(payload []byte, selectedEffort string) []byte {
+	return ensureResponsesUsageDetails(payload, selectedEffort)
 }
 
-func ensureResponsesUsageDetails(payload []byte, defaultReasoningTokens bool) []byte {
+func ensureResponsesUsageDetails(payload []byte, selectedEffort string) []byte {
 	if len(payload) == 0 {
 		return payload
 	}
@@ -34,7 +35,7 @@ func ensureResponsesUsageDetails(payload []byte, defaultReasoningTokens bool) []
 			return payload
 		}
 		doc := ojson.NewDoc(trimmed)
-		if !ensureResponsesUsageDetailsDoc(doc, defaultReasoningTokens) {
+		if !ensureResponsesUsageDetailsDoc(doc, selectedEffort) {
 			return payload
 		}
 		return doc.Bytes()
@@ -63,7 +64,7 @@ func ensureResponsesUsageDetails(payload []byte, defaultReasoningTokens bool) []
 				continue
 			}
 			doc := ojson.NewDoc(dataPayload)
-			if ensureResponsesUsageDetailsDoc(doc, defaultReasoningTokens) {
+			if ensureResponsesUsageDetailsDoc(doc, selectedEffort) {
 				newPrefix := bytes.Clone(line[:prefixLen])
 				lines[i] = append(newPrefix, doc.Bytes()...)
 				modified = true
@@ -81,29 +82,30 @@ func ensureResponsesUsageDetails(payload []byte, defaultReasoningTokens bool) []
 // EnsureResponsesUsageDetailsDoc ensures that Responses usage objects in doc contain
 // output_tokens_details and input_tokens_details in place.
 func EnsureResponsesUsageDetailsDoc(doc *ojson.Doc) bool {
-	return ensureResponsesUsageDetailsDoc(doc, true)
+	return ensureResponsesUsageDetailsDoc(doc, "")
 }
 
-func ensureResponsesUsageDetailsDoc(doc *ojson.Doc, defaultReasoningTokens bool) bool {
+func ensureResponsesUsageDetailsDoc(doc *ojson.Doc, selectedEffort string) bool {
 	if doc == nil || doc.Len() == 0 {
 		return false
 	}
 	if doc.Get("object").String() == "response.compaction" {
 		return false
 	}
-	changed1 := ensureUsageDetailsAtDoc(doc, "response.usage", defaultReasoningTokens)
-	changed2 := ensureUsageDetailsAtDoc(doc, "usage", defaultReasoningTokens)
+	changed1 := ensureUsageDetailsAtDoc(doc, "response.", selectedEffort)
+	changed2 := ensureUsageDetailsAtDoc(doc, "", selectedEffort)
 	return changed1 || changed2
 }
 
-func ensureUsageDetailsAtDoc(doc *ojson.Doc, path string, defaultReasoningTokens bool) bool {
+func ensureUsageDetailsAtDoc(doc *ojson.Doc, responsePrefix, selectedEffort string) bool {
+	path := responsePrefix + "usage"
 	usageNode := doc.Get(path)
 	if !usageNode.Exists() || !usageNode.IsObject() {
 		return false
 	}
 
 	changed := false
-	if defaultReasoningTokens {
+	if selectedEffort == "" {
 		outputDetails := usageNode.Get("output_tokens_details")
 		reasoning := outputDetails.Get("reasoning_tokens")
 		switch {
@@ -132,5 +134,8 @@ func ensureUsageDetailsAtDoc(doc *ojson.Doc, path string, defaultReasoningTokens
 		}
 	}
 
+	if selectedEffort != "" && doc.Get(responsePrefix+"reasoning.effort").String() != selectedEffort {
+		changed = doc.Set(responsePrefix+"reasoning.effort", selectedEffort) == nil || changed
+	}
 	return changed
 }

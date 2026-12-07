@@ -206,9 +206,6 @@ func ConvertInteractionsResponseToOpenAIResponsesNonStream(ctx context.Context, 
 	if envID := firstNonEmpty(root.Get("environment_id").String(), root.Get("interaction.environment_id").String(), root.Get("environment.id").String(), root.Get("interaction.environment.id").String()); envID != "" {
 		_ = outDoc.Set("environment_id", envID)
 	}
-	if effort := firstNonEmpty(root.Get("reasoning.effort").String(), root.Get("interaction.reasoning.effort").String()); effort != "" {
-		_ = outDoc.Set("reasoning.effort", effort)
-	}
 	setResponsesUsageFromInteractionsDoc(outDoc, "usage", translatorcommon.InteractionsUsage(root))
 	return outDoc.Bytes()
 }
@@ -756,9 +753,6 @@ func responsesCompletedEvent(modelName string, root ojson.Result, st *interactio
 		_ = payloadDoc.Set("response.environment_id", envID)
 	}
 	setResponsesCompletedOutputDoc(payloadDoc, st)
-	if effort := interaction.Get("reasoning.effort").String(); effort != "" {
-		_ = payloadDoc.Set("response.reasoning.effort", effort)
-	}
 	setResponsesUsageFromInteractionsDoc(payloadDoc, "response.usage", translatorcommon.InteractionsUsage(root))
 	return emitResponsesEvent(eventType, payloadDoc.Bytes())
 }

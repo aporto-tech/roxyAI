@@ -356,11 +356,7 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	reporter.Publish(ctx, helps.ParseInteractionsUsage(interactionsJSON))
 	if targetFormat == sdktranslator.FormatOpenAIResponse {
-		if helps.DevinOpenAIReasoningEffort(chatModelUID) != "" {
-			out = helps.EnsureResponsesInputUsageDetails(out)
-		} else {
-			out = helps.EnsureResponsesUsageDetails(out)
-		}
+		out = helps.FinalizeDevinResponsesUsage(out, helps.DevinOpenAIReasoningEffort(chatModelUID))
 	}
 	return cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}, nil
 }
@@ -723,11 +719,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		}
 		for _, line := range lines {
 			if responseFormat == sdktranslator.FormatOpenAIResponse && !patchFailed {
-				if reasoningEffort != "" {
-					line = helps.EnsureResponsesInputUsageDetails(line)
-				} else {
-					line = helps.EnsureResponsesUsageDetails(line)
-				}
+				line = helps.FinalizeDevinResponsesUsage(line, reasoningEffort)
 			}
 			select {
 			case out <- cliproxyexecutor.StreamChunk{Payload: line}:
@@ -1420,9 +1412,6 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	_ = completedDoc.Set("interaction.id", interactionID)
 	_ = completedDoc.Set("interaction.model", req.Model)
 	_ = completedDoc.Set("interaction.status", completionStatus)
-	if reasoningEffort != "" {
-		_ = completedDoc.Set("interaction.reasoning.effort", reasoningEffort)
-	}
 	if completionFinishReason != "" {
 		_ = completedDoc.Set("interaction.finish_reason", completionFinishReason)
 	}
@@ -1810,9 +1799,6 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 	}
 
 	outDoc := ojson.NewDoc([]byte(`{"id":"","model":"","status":"completed","steps":[],"usage":{"total_input_tokens":0,"total_output_tokens":0,"total_cached_tokens":0}}`))
-	if effort := helps.DevinOpenAIReasoningEffort(chatModelUID); effort != "" {
-		_ = outDoc.Set("reasoning.effort", effort)
-	}
 	_ = outDoc.Set("id", interactionID)
 	_ = outDoc.Set("model", model)
 	_ = outDoc.Set("status", completionStatus)
