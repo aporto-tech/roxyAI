@@ -513,7 +513,7 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 			}
 		}
 	}
-	structured, errStructured := helps.ParseDevinStructuredOutput(payload, tools)
+	structured, errStructured := helps.ParseDevinStructuredOutput(payload, tools, opts.Headers)
 	if errStructured != nil {
 		return nil, "", nil, errStructured
 	}

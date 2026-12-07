@@ -68,15 +68,26 @@ func (e DevinStructuredOutputError) StatusCode() int {
 func (DevinStructuredOutputError) IsRequestScoped() bool { return true }
 func (DevinStructuredOutputError) IsRequestStop() bool   { return true }
 
-// ParseDevinStructuredOutput accepts a bounded 2020-12 schema profile. Unknown
-// assertions and nonlocal resolution fail before dispatch rather than being ignored.
-func ParseDevinStructuredOutput(payload []byte, tools []DevinTool) (*DevinStructuredOutput, error) {
+// ParseDevinStructuredOutput accepts a bounded 2020-12 schema profile and
+// validates JSON object mode on a channel opted in through the Flash guard.
+func ParseDevinStructuredOutput(payload []byte, tools []DevinTool, headers ...http.Header) (*DevinStructuredOutput, error) {
 	root := ojson.ParseBytes(payload)
 	format := root.Get("response_format")
 	if !format.Exists() {
 		format = root.Get("text.format")
 	}
-	if format.Get("type").String() != "json_schema" {
+	var instruction string
+	switch format.Get("type").String() {
+	case "json_object":
+		if len(headers) != 1 || !DevinFlashGuardMatches(headers[0]) {
+			return nil, nil
+		}
+		instruction = translatorcommon.BuildClaudeStructuredOutputInstruction(format)
+		// An object-only schema reuses the bounded parser, early stream guard
+		// and terminal checks without imposing any property constraints.
+		format = ojson.Parse(`{"type":"json_schema","strict":true,"schema":{"type":"object"}}`)
+	case "json_schema":
+	default:
 		return nil, nil
 	}
 	envelope := format
@@ -117,8 +128,11 @@ func ParseDevinStructuredOutput(payload []byte, tools []DevinTool) (*DevinStruct
 	for _, tool := range tools {
 		declared[tool.Name] = true
 	}
+	if instruction == "" {
+		instruction = translatorcommon.BuildClaudeStructuredOutputInstruction(format)
+	}
 	return &DevinStructuredOutput{
-		Instruction: translatorcommon.BuildClaudeStructuredOutputInstruction(format),
+		Instruction: instruction,
 		schema:      compiled,
 		tools:       declared,
 	}, nil
