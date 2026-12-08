@@ -22,6 +22,7 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/uploadtiming"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -78,6 +79,7 @@ func (s *Server) maxRequestBodyBytes() int64 {
 
 type requestBodyTracker struct {
 	ingress *logging.FlashIngressTiming
+	upload  *uploadtiming.Observer
 	io.ReadCloser
 	contentLength int64
 	bytesRead     int64
@@ -89,10 +91,13 @@ func (t *requestBodyTracker) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	var start time.Time
-	if t.ingress != nil {
+	if t.ingress != nil || t.upload != nil {
 		start = time.Now()
 	}
 	n, errRead := t.ReadCloser.Read(p)
+	if t.upload != nil {
+		t.upload.Record(time.Since(start), n, errRead)
+	}
 	if t.ingress != nil {
 		t.ingress.WireRead(start, n, errRead)
 	}
@@ -306,6 +311,14 @@ func (s *Server) maxRequestBodyBytesMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		attempt := uploadtiming.Attempt(c.Request.Header)
+		c.Request.Header.Del(uploadtiming.Header)
+		upload := uploadtiming.Begin(c.Request, attempt)
+		if upload != nil {
+			defer func() {
+				log.WithFields(log.Fields{"local_id": logging.GetGinRequestID(c), "http_status": c.Writer.Status(), "context_canceled": c.Request.Context().Err() != nil}).Info(upload.Summary("cliproxy"))
+			}()
+		}
 		var timing *logging.FlashIngressTiming
 		if helps.DevinFlashGuardMatches(c.Request.Header) {
 			timing = logging.BeginFlashIngress(c)
@@ -325,6 +338,7 @@ func (s *Server) maxRequestBodyBytesMiddleware() gin.HandlerFunc {
 			// This is the original socket body tracker, before request capture,
 			// size limiting, decompression or any replay performed by middleware.
 			tracker.ingress = timing
+			tracker.upload = upload
 			closeWriter := &unconsumedBodyCloseWriter{
 				ResponseWriter: c.Writer,
 				tracker:        tracker,
