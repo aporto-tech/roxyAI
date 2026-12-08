@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/uploadtiming"
 )
 
 const model = "google/gemini-3.8-flash"
@@ -225,6 +227,16 @@ func proxy(target *url.URL, compat bool) *httputil.ReverseProxy {
 func handler(target *url.URL) http.Handler {
 	plain, adapted := proxy(target, false), proxy(target, true)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempt := uploadtiming.Attempt(r.Header)
+		if attempt == "" {
+			r.Header.Del(uploadtiming.Header)
+		}
+		if obs := uploadtiming.Begin(r, attempt); obs != nil && r.URL.Path == "/v1/responses" {
+			if r.Body != nil && r.Body != http.NoBody {
+				r.Body = obs.Wrap(r.Body)
+			}
+			defer func() { log.Print(obs.Summary("responses_compat")) }()
+		}
 		if r.URL.Path != "/v1/responses" {
 			// Descendants such as /v1/responses/compact retain their original upstream handler.
 			if strings.HasPrefix(r.URL.Path, "/v1/responses/") {

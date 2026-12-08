@@ -65,3 +65,27 @@ Have the trusted gateway strip any client-supplied `X-Aporto-Responses-Format` h
 For `gemini-3.8-flash-tiered`, the proxy configuration defaults the translated Antigravity payload to `LOW` when it has neither a thinking level nor a thinking budget. An explicit level or budget takes precedence. In Chat requests to CLIProxyAPI, pass an explicit level in the top-level `reasoning_effort` field. A gateway accepting OpenRouter-style Chat can map `reasoning.effort` into that field when `reasoning_effort` is absent. In native Gemini requests the lowest supported explicit level for this model is `LOW`. When the client omits a service tier, Antigravity chooses it. Native Gemini requests retain an explicit `serviceTier`.
 
 For the listed text Codex models, the sample adds `service_tier: priority` when the translated payload omits it. In v8.1.8, Chat and Responses can remove explicit `default` or `auto` during translation, so these requests can receive the same default. [Configuration example](config.example.yaml)
+
+## Observing gateway uploads
+
+Set `CLIPROXY_UPLOAD_TIMING=1` on the proxy and its Responses adapter for the
+pilot. Enable the corresponding channel/model selector on NewAPI. The adapter
+build uses the shared observer from this checkout and Go 1.26.10 or later.
+
+Join `cliproxy_upload_read` records to NewAPI's `cliproxy_upload_timing` by
+`attempt`. Only requests with one 32-character lowercase hexadecimal attempt
+ID on the three measured POST routes produce receiver records. The ID is a
+correlation hint. Use a matching sender record to attribute a request to NewAPI.
+The adapter forwards the ID to the local proxy; the proxy removes it before
+provider handling. The two stages describe different hops and may have different
+body lengths after conversion.
+
+`max_idle_us` is the maximum accumulated time spent inside body reads between
+positive byte counts, including the first read and an interrupted final read.
+Count attempts crossing 3, 5 and 10 seconds separately for completed, partial
+and zero-byte bodies. `below_64k_windows_10s` counts full, non-overlapping
+10-second windows of active reading with fewer than 65,536 bytes returned.
+An exact boundary at successful completion is excluded. Read times describe
+delivery to the application, not packet arrival. The handler-exit snapshot can
+be incomplete after cancellation or an early response. Neither reads nor
+generation are interrupted by the observer.

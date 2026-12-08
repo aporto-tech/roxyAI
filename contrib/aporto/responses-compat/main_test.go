@@ -61,6 +61,8 @@ func TestFramesKeepIndexesAndFlushBeforeCompletion(t *testing.T) {
 	}
 }
 func TestRequestRoutingAndRoundTrip(t *testing.T) {
+	t.Setenv("CLIPROXY_UPLOAD_TIMING", "1")
+	const attempt = "0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
 		name      string
 		m         string
@@ -87,6 +89,9 @@ func TestRequestRoutingAndRoundTrip(t *testing.T) {
 			}
 			body, _ := json.Marshal(raw)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Aporto-Upload-Attempt") != attempt {
+					t.Error("lost upload correlation")
+				}
 				b, _ := io.ReadAll(r.Body)
 				if r.Header.Get(marker) != "" || r.Header.Get("Authorization") != "Bearer example" {
 					t.Error("auth or routing marker")
@@ -111,6 +116,7 @@ func TestRequestRoutingAndRoundTrip(t *testing.T) {
 			defer upstream.Close()
 			target, _ := url.Parse(upstream.URL)
 			req := httptest.NewRequest("POST", "/v1/responses", bytes.NewReader(body))
+			req.Header.Set("X-Aporto-Upload-Attempt", attempt)
 			req.Header.Set("Authorization", "Bearer example")
 			if tc.flag {
 				req.Header.Set(marker, "openrouter-gemini38")

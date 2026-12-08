@@ -81,3 +81,47 @@ func TestFlashIngressMiddlewarePreservesBodyAndScope(t *testing.T) {
 		})
 	}
 }
+
+func TestUploadTimingHeaderIsConsumedBeforeHandlers(t *testing.T) {
+	t.Setenv("CLIPROXY_UPLOAD_TIMING", "1")
+	for _, h2 := range []bool{false, true} {
+		engine := gin.New()
+		engine.Use((*Server)(nil).maxRequestBodyBytesMiddleware())
+		for _, path := range []string{"/v1/chat/completions", "/v1/responses", "/v1/messages"} {
+			engine.POST(path, func(c *gin.Context) {
+				if h2 != (c.Request.ProtoMajor == 2) || c.Request.Header.Get("X-Aporto-Upload-Attempt") != "" {
+					t.Error("unexpected protocol or leaked attempt header")
+				}
+				tracker := c.Request.Body.(*requestBodyTracker)
+				if tracker.upload == nil {
+					t.Error("missing observer")
+					c.Status(500)
+					return
+				}
+				data, err := io.ReadAll(tracker)
+				if err != nil || !strings.Contains(tracker.upload.Summary("test"), "complete=true") {
+					t.Error("incomplete body")
+				}
+				c.Data(200, "application/json", data)
+			})
+		}
+		server := httptest.NewUnstartedServer(engine)
+		server.EnableHTTP2 = h2
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		for _, path := range []string{"/v1/chat/completions", "/v1/responses", "/v1/messages"} {
+			for _, payload := range []string{`{"stream":true}`, `{"stream":false}`} {
+				req, err := http.NewRequest(http.MethodPost, server.URL+path, strings.NewReader(payload))
+				require.NoError(t, err)
+				req.Header.Set("X-Aporto-Upload-Attempt", "0123456789abcdef0123456789abcdef")
+				res, err := server.Client().Do(req)
+				require.NoError(t, err)
+				got, err := io.ReadAll(res.Body)
+				require.NoError(t, err)
+				require.NoError(t, res.Body.Close())
+				require.Equal(t, http.StatusOK, res.StatusCode)
+				require.Equal(t, payload, string(got))
+			}
+		}
+	}
+}
