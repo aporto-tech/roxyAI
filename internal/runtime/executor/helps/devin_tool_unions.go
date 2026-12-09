@@ -10,15 +10,15 @@ import (
 )
 
 // NormalizeDevinFlashToolSchemas preserves input schemas while avoiding the
-// eight scoped Devin Google MCP parsers' unsupported array-valued type declarations.
-// References, dialects, unknown vocabulary and unfamiliar property names leave
-// the complete tool schema untouched.
+// scoped Devin Google MCP parsers' unsupported schema forms.
 func NormalizeDevinFlashToolSchemas(uid string, headers http.Header, tools []DevinTool) {
+	completeRequired := false
 	switch uid {
 	case "gemini-3-8-flash", "gemini-3-8-flash-low", "gemini-3-8-flash-medium", "gemini-3-8-flash-high":
 	case "gemini-3-5-flash", "gemini-3-5-flash-minimal", "gemini-3-5-flash-low", "gemini-3-5-flash-medium", "gemini-3-5-flash-high":
 	case "gemini-3-6-flash", "gemini-3-6-flash-minimal", "gemini-3-6-flash-low", "gemini-3-6-flash-medium", "gemini-3-6-flash-high":
 	case "gemini-3-7-flash", "gemini-3-7-flash-low", "gemini-3-7-flash-medium", "gemini-3-7-flash-high":
+		completeRequired = true
 	case "gemini-4-argon", "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high":
 	case "gemini-4-carbon", "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high":
 	case "gemini-4-hydrogen", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh":
@@ -31,6 +31,9 @@ func NormalizeDevinFlashToolSchemas(uid string, headers http.Header, tools []Dev
 	}
 	for i := range tools {
 		tools[i].Parameters = normalizeDevinToolUnions(tools[i].Parameters)
+		if completeRequired {
+			tools[i].Parameters = completeDevinRequiredProperties(tools[i].Parameters)
+		}
 	}
 }
 
