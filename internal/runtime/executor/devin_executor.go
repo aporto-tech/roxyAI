@@ -769,6 +769,10 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 	}()
 	var emitInteractionsEvent func(rawJSON []byte) bool
 	var bufferedEvents [][]byte
+	var progress *helps.DevinResponsesProgress
+	if responseFormat == sdktranslator.FormatOpenAIResponse && structured == nil {
+		progress = &helps.DevinResponsesProgress{}
+	}
 	bufferedBytes := 0
 	structuredValidated := false
 	strippedFence := false
@@ -883,7 +887,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 				line = helps.FinalizeDevinUsage(line, responseFormat, finalUsage, reasoningFamily)
 			}
 			select {
-			case out <- cliproxyexecutor.StreamChunk{Payload: line}:
+			case out <- cliproxyexecutor.StreamChunk{Payload: progress.Translated(line)}:
 			case <-ctx.Done():
 				return false
 			}
@@ -1250,7 +1254,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 						appendStreamResponseSummary(trailerStatus)
 						for _, chunk := range chunks {
 							select {
-							case out <- cliproxyexecutor.StreamChunk{Payload: chunk}:
+							case out <- cliproxyexecutor.StreamChunk{Payload: progress.Translated(chunk)}:
 							case <-ctx.Done():
 								return
 							}
@@ -1297,6 +1301,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		if frameRes.StopReason != 0 {
 			lastStopReason = frameRes.StopReason
 		}
+		activity := progress.Observe(&frameRes)
 
 		if frameRes.Usage != nil {
 			if finalUsage == nil {
@@ -1484,6 +1489,15 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 				}
 			}
 		}
+		if lastStopReason == 0 {
+			if status := progress.Status(ctx, activity); len(status) > 0 {
+				select {
+				case out <- cliproxyexecutor.StreamChunk{Payload: status}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
 	}
 
 	// When caller context is canceled before EOS (e.g. client disconnect or downstream timeout on a hung stream),
@@ -1508,7 +1522,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			appendStreamResponseSummary(summaryStatus)
 			for _, chunk := range chunks {
 				select {
-				case out <- cliproxyexecutor.StreamChunk{Payload: chunk}:
+				case out <- cliproxyexecutor.StreamChunk{Payload: progress.Translated(chunk)}:
 				case <-ctx.Done():
 					return
 				}
@@ -1713,7 +1727,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		}
 		for _, line := range lines {
 			select {
-			case out <- cliproxyexecutor.StreamChunk{Payload: line}:
+			case out <- cliproxyexecutor.StreamChunk{Payload: progress.Translated(line)}:
 			case <-ctx.Done():
 			}
 		}
