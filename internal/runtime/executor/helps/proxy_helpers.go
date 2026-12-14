@@ -542,6 +542,12 @@ func NewDevinHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxya
 
 	proxyURL := effectiveProxyURL(ctx, cfg, auth)
 
+	if proxyURL == "" && timeout == 0 && devinPingDiagnostics == "1" {
+		if transport := directDevinPingTransport(); transport != nil {
+			return &http.Client{Transport: transport}
+		}
+	}
+
 	tr, err := devinTransportCache.Get(proxyURL, func() (*http.Transport, error) {
 		var base *http.Transport
 		if proxyURL != "" {
