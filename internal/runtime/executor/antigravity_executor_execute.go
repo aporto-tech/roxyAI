@@ -495,23 +495,47 @@ func (e *AntigravityExecutor) convertStreamToNonStream(stream []byte) []byte {
 
 func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []byte {
 	var (
-		responseNodeRaw           string
-		responsePartsRaw          string
-		responsePartsIndex        int
-		traceID                   string
-		finishReason              string
-		modelVersion              string
-		responseID                string
-		role                      string
-		usageRaw                  string
-		groundingMetadataRaw      string
-		groundingMetadataNonEmpty bool
-		parts                     []string
-		pendingKind               string
-		pendingText               strings.Builder
-		pendingThoughtSig         string
-		pendingFromCurrentChunk   bool
+		responseNodeRaw                 string
+		responsePartsRaw                string
+		responsePartsIndex              int
+		traceID                         string
+		finishReason                    string
+		modelVersion                    string
+		responseID                      string
+		role                            string
+		usageRaw                        string
+		promptDetails, candidateDetails string
+		groundingMetadataRaw            string
+		groundingMetadataNonEmpty       bool
+		parts                           []string
+		pendingKind                     string
+		pendingText                     strings.Builder
+		pendingThoughtSig               string
+		pendingFromCurrentChunk         bool
 	)
+
+	// Image models can send the modality split before the last totals-only
+	// frame. Keep only the most recent explicit array for each side.
+	captureDetails := func(meta ojson.Result) {
+		for _, field := range []struct {
+			key, alias string
+			raw        *string
+		}{
+			{"promptTokensDetails", "prompt_tokens_details", &promptDetails},
+			{"candidatesTokensDetails", "candidates_tokens_details", &candidateDetails},
+		} {
+			parts := meta.Get(field.key)
+			if !parts.Exists() {
+				parts = meta.Get(field.alias)
+			}
+			if parts.Exists() {
+				*field.raw = ""
+				if parts.IsArray() {
+					*field.raw = parts.Raw
+				}
+			}
+		}
+	}
 
 	flushPending := func() {
 		if pendingKind == "" {
@@ -587,6 +611,7 @@ func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []
 				responseNode = root
 			} else {
 				if usageMetadataResult := root.Get("usageMetadata"); usageMetadataResult.Exists() {
+					captureDetails(usageMetadataResult)
 					usageRaw = usageMetadataResult.Raw
 				}
 				continue
@@ -612,6 +637,7 @@ func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []
 					responseID = rv.String()
 				}
 			case "usageMetadata", "cpaUsageMetadata":
+				captureDetails(rv)
 				if rk.String() == "usageMetadata" || usageRaw == "" {
 					usageRaw = rv.Raw
 				}
@@ -663,6 +689,7 @@ func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []
 		})
 		if usageRaw == "" {
 			if usageMetadataResult := root.Get("usageMetadata"); usageMetadataResult.Exists() {
+				captureDetails(usageMetadataResult)
 				usageRaw = usageMetadataResult.Raw
 			}
 		}
@@ -786,6 +813,12 @@ func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []
 		_ = templateDoc.SetRawBytes("usageMetadata", []byte(usageRaw))
 	} else if !templateDoc.Get("usageMetadata").Exists() {
 		_ = templateDoc.SetRawBytes("usageMetadata", []byte(`{"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}`))
+	}
+	if promptDetails != "" && !templateDoc.Get("usageMetadata.promptTokensDetails").Exists() && !templateDoc.Get("usageMetadata.prompt_tokens_details").Exists() {
+		_ = templateDoc.SetRaw("usageMetadata.promptTokensDetails", promptDetails)
+	}
+	if candidateDetails != "" && !templateDoc.Get("usageMetadata.candidatesTokensDetails").Exists() && !templateDoc.Get("usageMetadata.candidates_tokens_details").Exists() {
+		_ = templateDoc.SetRaw("usageMetadata.candidatesTokensDetails", candidateDetails)
 	}
 	_ = templateDoc.Delete("cpaUsageMetadata")
 	templateBytes := templateDoc.Bytes()
