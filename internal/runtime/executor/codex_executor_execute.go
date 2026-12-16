@@ -59,6 +59,26 @@ func rejectSyntheticCompactionPreviousResponseID(ctx context.Context, payload []
 	}
 }
 
+// Codex HTTP sends a stateless transcript. Dropping a reference would turn a
+// continuation into a new first turn, even when the provider returns success.
+func validateCodexHTTPContinuation(ctx context.Context, payload []byte) error {
+	previous := ojson.GetBytesNoCopy(payload, "previous_response_id")
+	if previous.String() == "" {
+		return nil
+	}
+	if cliproxyexecutor.DownstreamWebsocket(ctx) {
+		return &cliproxyexecutor.UpstreamWebsocketTurnError{
+			FullContextRequired: true,
+			EventID:             strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(payload, "event_id").String())),
+		}
+	}
+	return statusErr{
+		code:          http.StatusBadRequest,
+		requestScoped: true,
+		msg:           `{"error":{"message":"Codex HTTP requires full conversation input without previous_response_id.","type":"invalid_request_error","code":"previous_response_not_found","param":"previous_response_id"}}`,
+	}
+}
+
 func validateCodexLocalCompactionSource(ctx context.Context, payload []byte) error {
 	prevID := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "previous_response_id").String())
 	reqType := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "type").String())
@@ -201,6 +221,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, isCompactionSummary)
 	if errSession != nil {
 		return resp, errSession
+	}
+	if errPrev := validateCodexHTTPContinuation(ctx, req.Payload); errPrev != nil {
+		return resp, errPrev
 	}
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
 	httpReq, upstreamBody, err := e.cacheHelperDoc(ctx, from, url, req, doc, auth, opts.Headers)
