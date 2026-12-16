@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	agusage "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/antigravity/openai"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	log "github.com/sirupsen/logrus"
@@ -32,6 +33,7 @@ type convertCliResponseToOpenAIChatParams struct {
 	ModelVersion         string
 	ResponseID           string
 	PendingUsageMetadata []byte
+	Images               agusage.ImageUsage
 	SanitizedNameMap     map[string]string
 	ActiveToolCall       *antigravityOpenAIToolCall
 	ToolCallsByID        map[string]*antigravityOpenAIToolCall
@@ -155,8 +157,10 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 	// non-terminal usage to cpaUsageMetadata, so retain the latest copy for [DONE]
 	// instead of treating an intermediate chunk as terminal.
 	usageResult := ojson.GetBytesNoCopy(rawJSON, "response.usageMetadata")
+	params.Images.Merge(usageResult)
 	if !usageResult.Exists() {
 		if pendingUsage := ojson.GetBytesNoCopy(rawJSON, "response.cpaUsageMetadata"); pendingUsage.Exists() {
+			params.Images.Merge(pendingUsage)
 			params.PendingUsageMetadata = append(params.PendingUsageMetadata[:0], pendingUsage.Raw...)
 		}
 	}
@@ -458,6 +462,7 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 
 	if usageResult.Exists() {
 		setOpenAIUsageMetadataDoc(templateDoc, usageResult)
+		params.Images.Apply(templateDoc, "usage.", false)
 	}
 
 	if !hasDeltaContent && !usageResult.Exists() {
@@ -478,6 +483,7 @@ func buildAntigravityOpenAITerminalChunkDoc(params *convertCliResponseToOpenAICh
 	}
 	if usageResult.Exists() {
 		setOpenAIUsageMetadataDoc(terminalDoc, usageResult)
+		params.Images.Apply(terminalDoc, "usage.", false)
 	}
 	_ = terminalDoc.Set("choices.0.finish_reason", finishReason)
 	_ = terminalDoc.Set("choices.0.native_finish_reason", nativeFinishReason)
@@ -712,7 +718,10 @@ func ConvertAntigravityResponseToOpenAINonStream(ctx context.Context, modelName 
 	if responseResult.Exists() {
 		responseJSON := restoreAntigravityOpenAIFunctionNames([]byte(responseResult.Raw), originalRequestRawJSON)
 		// Function names are already restored above; pass nil for originalRequestRawJSON to prevent double restoration.
-		return ConvertGeminiResponseToOpenAINonStream(ctx, modelName, nil, requestRawJSON, responseJSON, param)
+		var images agusage.ImageUsage
+		images.Merge(responseResult.Get("usageMetadata"))
+		converted := ConvertGeminiResponseToOpenAINonStream(ctx, modelName, nil, requestRawJSON, responseJSON, param)
+		return images.Attach(converted, "usage.", false)
 	}
 	return []byte{}
 }
