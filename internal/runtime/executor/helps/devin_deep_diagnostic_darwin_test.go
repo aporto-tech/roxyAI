@@ -3,7 +3,6 @@
 package helps
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,26 +93,25 @@ func TestDevinDeepRawOffsetsAndEveryChunkBoundary(t *testing.T) {
 		{"trailing_comma", `{"a":1,}`, "invalid_key", 8},
 		{"extra_colon", `{"a"::1}`, "invalid_value", 6},
 		{"number", `{"a":1e+}`, "invalid_number", 9},
+		{"exponent_space", `{"a":1e+ `, "invalid_number", 9},
+		{"decimal_point", `{"a":1.}`, "invalid_number", 8},
+		{"escape_space", `{"a":"\ `, "invalid_escape", 8},
 		{"leading_zero", `{"a":01}`, "missing_comma_or_close", 7},
 		{"utf8_before_error", `{"a":"é" "b":2}`, "missing_comma_or_close", 11},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Prefixes before the declared byte can still be completed. The byte
-			// itself is already an error even when all later bytes are absent.
-			for end := 0; end <= int(tc.offset); end++ {
-				var raw json.RawMessage
-				err := json.UnmarshalNoCopy([]byte(tc.text[:end]), &raw)
-				if end < int(tc.offset) {
-					if err != nil {
-						assert.Contains(t, err.Error(), "unexpected end")
-					}
-					continue
-				}
-				var syntax *json.SyntaxError
-				require.True(t, errors.As(err, &syntax))
-				assert.Equal(t, tc.offset, syntax.Offset)
-				assert.NotContains(t, syntax.Error(), "unexpected end")
+			// Feed the live guard one byte at a time. No possible prefix may be
+			// rejected until the first byte that makes completion impossible.
+			contract := diagnosticContract(t)
+			contract.SetUpstreamModel("gemini-3-8-flash")
+			guard := contract.NewJSONPrefixGuard(devinTestGuardHeader(t))
+			require.NotNil(t, guard)
+			defer guard.Close()
+			for i := 0; i < int(tc.offset); i++ {
+				require.Equal(t, i+1 == int(tc.offset), guard.Feed(tc.text[i:i+1]), "byte %d", i+1)
 			}
+			assert.Equal(t, tc.offset, guard.offset)
+			assert.Equal(t, tc.syntax, guard.syntax)
 			for split := 0; split <= len(tc.text); split++ {
 				s := diagnosticContract(t)
 				s.BeginDeepObservation()
@@ -155,6 +153,10 @@ func TestDevinDeepDeferredCategoriesAndUncertainMapping(t *testing.T) {
 	for _, tc := range []struct{ text, class, wrapper, finish, state, cause string }{
 		{`{"a":`, "truncated", "none", "", "deferred", "incomplete_json"},
 		{`{"a":1e+`, "syntax", "none", "", "deferred", "incomplete_json"},
+		{`{"a":1.`, "syntax", "none", "", "deferred", "incomplete_json"},
+		{`{"a":"\`, "syntax", "none", "", "deferred", "incomplete_json"},
+		{`{"a":t`, "syntax", "none", "", "deferred", "incomplete_json"},
+		{`{}!`, "syntax", "none", "", "deferred", "trailing_data"},
 		{`{"a":1e+`, "syntax", "none", "content_filter", "deferred", "incomplete_json"},
 		{`1`, "schema_mismatch", "none", "", "not_syntax", "validator_category"},
 		{`{"a":1,"a":2}`, "duplicate_key", "none", "", "not_syntax", "validator_category"},

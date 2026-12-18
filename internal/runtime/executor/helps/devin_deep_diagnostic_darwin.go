@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"hash"
+	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -248,24 +249,27 @@ func (s *DevinStructuredOutput) deepDiagnostic(content, originalClass, wrapper, 
 		p.State, p.Cause = "not_syntax", "validator_category"
 		return p
 	}
-	// Exactly one full raw syntax pass, only at terminal failure. No prefix scans.
+	// Decode once, at terminal failure. The whole-buffer scanner can report
+	// a synthetic space at EOF after an escape or exponent. The streaming
+	// decoder distinguishes that EOF from an actual bad byte in a frame.
+	decoder := json.NewDecoder(strings.NewReader(content))
 	var raw json.RawMessage
-	err := json.UnmarshalNoCopy([]byte(content), &raw)
+	err := decoder.Decode(&raw)
 	if err == nil {
+		if strings.Trim(content[decoder.InputOffset():], " \t\r\n") != "" {
+			p.State, p.Cause = "deferred", "trailing_data"
+			return p
+		}
 		p.State, p.Cause = "not_syntax", "valid_json"
+		return p
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		p.State, p.Cause = "deferred", "incomplete_json"
 		return p
 	}
 	var syntax *json.SyntaxError
 	if !errors.As(err, &syntax) {
 		p.State, p.Cause = "deferred", "parser_unknown"
-		return p
-	}
-	if strings.Contains(syntax.Error(), "unexpected end") {
-		p.State, p.Cause = "deferred", "incomplete_json"
-		return p
-	}
-	if strings.Contains(syntax.Error(), "after top-level value") {
-		p.State, p.Cause = "deferred", "trailing_data"
 		return p
 	}
 	p.Syntax = devinJSONSyntaxClass(syntax.Error())
