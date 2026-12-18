@@ -211,6 +211,7 @@ func devinJSONSyntaxClass(message string) string {
 		{"in string literal", "invalid_string"},
 		{" in string", "invalid_string"},
 		{"in numeric literal", "invalid_number"},
+		{"in exponent of numeric literal", "invalid_number"},
 	} {
 		if strings.Contains(message, entry.needle) {
 			return entry.category

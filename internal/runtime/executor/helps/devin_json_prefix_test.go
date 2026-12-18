@@ -46,9 +46,11 @@ func TestDevinEarlyJSONPrefix(t *testing.T) {
 	for _, tc := range []struct{ prefix, breaking, syntax string }{
 		{"{\"x\":\"hi", "\n", "invalid_string"},
 		{"{\"x\":\"\\", "q", "invalid_escape"},
-		{"{\"x\":\"\\u0", "z", "invalid_escape"},
+		{"{\"x\":\"\\u0", "z", "invalid_unicode_escape"},
 		{"{\"x\":1 ", "\"", "missing_comma_or_close"},
 		{"{\"x\":1e+", "}", "invalid_number"},
+		{`{"x":1e+`, " ", "invalid_number"},
+		{`{"x":1.`, "}", "invalid_number"},
 		{"[true, ", "]", "invalid_value"},
 		{"123 ", "0", "trailing_data"},
 		{"{}\n", "{", "trailing_data"},
