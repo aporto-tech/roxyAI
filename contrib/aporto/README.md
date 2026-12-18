@@ -8,11 +8,39 @@ On a Devin channel opted in through the Flash JSON guard, `json_object` validate
 
 Chat accepts `reasoning_effort` and Responses accepts `reasoning.effort`. An explicit level must match the GPT variant in the final request to Devin. Unsupported levels, conflicting selections and payload rules that would change the level produce a request error before dispatch. Requests without an explicit level use the normal model defaults. Responses reports the level confirmed by Devin when available. A separate reasoning-token count is returned only when the provider supplies a valid count, including an explicit zero.
 
-The server supports enforcing one generation attempt per request. To make that the build default, pass `-ldflags="-X github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor.defaultSingleAttempt=1"` to `go build`. Deployment-specific diagnostic settings are supplied privately.
+## Build the Aporto server
+
+From a clean checkout on macOS or Windows, use Git and Go 1.26.10 or later.
+
+```sh
+go run ./contrib/aporto/build
+```
+
+This command builds the server with one generation attempt per request and Devin ping diagnostics enabled. The existing runtime variable `APORTO_CLIPROXY_SINGLE_ATTEMPT` takes precedence over the compiled default. A plain `go build` still uses upstream defaults.
+
+Each invocation stages a new binary under `bin/` and prints the full Git commit, UTC build time, enabled options and SHA-256. It does not install the binary, change routing or restart a service. Compare commits and profile options across machines. Checksums identify individual artifacts and can differ by platform and build time.
+
+### Private deployment settings
+
+Supply these environment variables from the host's private build environment. The values are embedded in the resulting binary. Keep that artifact private. Never supply an API key or the original guard header.
+
+| Variable | Value |
+| --- | --- |
+| `APORTO_DEVIN_GUARD_SHA256` | Optional on either platform. Lowercase SHA-256 hex digest of the channel marker. Without the digest the channel guard is inactive. |
+| `APORTO_DEVIN_DIAGNOSTIC_DIR` | macOS only. Absolute path to the private diagnostic directory, without single quotes. |
+| `APORTO_DEVIN_MCP403_CHANNEL_ID` | macOS only. Positive numeric channel ID for MCP diagnostics. |
+
+For a Mac with JSON and MCP diagnostics, set all three variables and run the following command. It fails if any value is missing. The two macOS-only settings must always be supplied together with the digest. Omit them on Windows.
+
+```sh
+go run ./contrib/aporto/build -mac-diagnostics
+```
+
+To verify a native build without starting the server, run `node --test contrib/aporto/build/build.test.mjs` from the repository root with Node.js 22 or later. Only this integration test needs Node.js. It builds the current command against a temporary local clone of the committed source.
 
 ## Run locally
 
-From the repository root, build the server and the adapter with Go 1.26.10 or later.
+For a local development server with upstream defaults and the adapter, run from the repository root with Go 1.26.10 or later.
 
 ```sh
 mkdir -p bin
