@@ -313,6 +313,10 @@ func (s *Server) maxRequestBodyBytesMiddleware() gin.HandlerFunc {
 		}
 		attempt := uploadtiming.Attempt(c.Request.Header)
 		c.Request.Header.Del(uploadtiming.Header)
+		if request, audit := logging.BeginCodexAudit(c.Request, attempt); audit != nil {
+			c.Request = request
+			defer func() { audit.Finish(c.Writer.Status(), request.Context().Err() != nil) }()
+		}
 		upload := uploadtiming.Begin(c.Request, attempt)
 		if upload != nil {
 			defer func() {

@@ -117,3 +117,51 @@ An exact boundary at successful completion is excluded. Read times describe
 delivery to the application, not packet arrival. The handler-exit snapshot can
 be incomplete after cancellation or an early response. Neither reads nor
 generation are interrupted by the observer.
+
+## Auditing Codex HTTP dispatches
+
+The audit is off by default. It covers tagged POST requests to `/v1/responses`
+and `/v1/chat/completions`, including SSE. It leaves retry policy, routing and
+billing unchanged. Use it on a trusted gateway route for a limited test window.
+
+1. In NewAPI, select the test channel with `CLIPROXY_UPLOAD_TIMING_CHANNEL`
+   and optionally narrow it with `CLIPROXY_UPLOAD_TIMING_MODEL`. The gateway
+   removes client-supplied values and generates one `X-Aporto-Upload-Attempt`
+   per proxy call. Verify that there is exactly one matching gateway event.
+   The header alone cannot authenticate its sender.
+2. On each proxy host, map the local Codex `auth_index` values to distinct
+   registry aliases. Keep the mapping on the host. Use 16 lowercase hex digits,
+   an equals sign and `auth-` followed by 3 to 10 digits. Separate entries with
+   commas, without spaces. Use different aliases for different authorizations,
+   including those on different machines. Recheck the mapping after rotation.
+3. Supply both variables to the **running server's startup environment** on
+   macOS or Windows. These are runtime settings. The following values are
+   synthetic. The proxy's separate `CLIPROXY_UPLOAD_TIMING` flag is optional.
+
+   ```text
+   APORTO_CODEX_AUTH_ALIASES=0123456789abcdef=auth-001,fedcba9876543210=auth-002
+   APORTO_CODEX_DISPATCH_AUDIT=1
+   ```
+
+4. Read the single `codex_dispatch_audit` JSON summary at info level on
+   handler exit. Join `dispatch_id` to NewAPI's `cliproxy_upload_timing.attempt`.
+   Include the machine, revision and registry snapshot from the deployment
+   record when reconciling attempts. Keep raw logs private.
+5. To disable, remove both proxy settings and restore the gateway selectors.
+   Restart affected processes with their original environments. Verify that
+   tagged calls no longer produce audit summaries.
+
+For a complete summary, `total_calls` counts HTTP transport invocations.
+Each item in `calls` gives the submission order (`seq`, starting at 1), the
+local alias (`auth_id`) and the HTTP response status (`status`, 0 if no
+response was observed). A retry without compression can reuse the same
+alias. A Codex rejection before dispatch can produce an empty array.
+`http_status` is the downstream HTTP status and cannot prove SSE completion.
+An invocation does not prove delivery, token usage or payment.
+
+Treat missing or duplicate events as unknown. Requests that never reach
+the Codex usage reporter have no summary. Invalid or missing mappings,
+unmapped dispatches, redirects, mixed providers, cancellation, pending
+calls or more than 64 calls give `complete=false` and suppress all call
+details. Ignore counts in incomplete summaries. WebSocket traffic and
+replays internal to a single transport invocation are outside this scope.

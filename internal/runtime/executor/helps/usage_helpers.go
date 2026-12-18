@@ -32,6 +32,7 @@ import (
 )
 
 type UsageReporter struct {
+	codexAudit           *internallogging.CodexAudit
 	requestID            string
 	traceID              string
 	selectionID          string
@@ -133,6 +134,7 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 		traceID = internallogging.GetRequestID(ctx)
 	}
 	reporter := &UsageReporter{
+		codexAudit:      internallogging.CodexAuditFor(ctx, provider),
 		requestID:       uuid.NewString(),
 		traceID:         traceID,
 		selectionID:     usage.SelectionIDFromContext(ctx),
@@ -911,7 +913,14 @@ func (t usageTTFTRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	}
 	cliproxyexecutor.MarkUpstreamAttempt(req.Context())
 	t.reporter.StartResponseTTFT()
+	slot := -1
+	if t.reporter != nil && t.reporter.codexAudit != nil {
+		slot = t.reporter.codexAudit.Start(t.reporter.authIndex, req.Response != nil)
+	}
 	resp, errRoundTrip := t.base.RoundTrip(req)
+	if slot >= 0 {
+		t.reporter.codexAudit.End(slot, resp)
+	}
 	if counters != nil && resp != nil {
 		counters.HTTPResponses.Add(1)
 	}
