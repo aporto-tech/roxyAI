@@ -22,6 +22,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/dialogreceipt"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
@@ -337,6 +338,16 @@ func isOpenAIImageExecutionOptions(opts cliproxyexecutor.Options) bool {
 }
 
 func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	release, allowed := dialogreceipt.Hold(ctx)
+	if !allowed {
+		return cliproxyexecutor.Response{}, errors.New("dialog attempt closed")
+	}
+	if release != nil {
+		defer release()
+		if m.HomeEnabled() || len(providers) != 1 || providers[0] != "antigravity" {
+			return cliproxyexecutor.Response{}, errors.New("dialog receipt requires standalone antigravity")
+		}
+	}
 	scope := m.beginInFlight("")
 	defer func() { scope.end() }()
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
@@ -599,6 +610,16 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 // ExecuteStream performs a streaming execution using the configured selector and executor.
 // It supports multiple providers for the same model and round-robins the starting provider per model.
 func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (result *cliproxyexecutor.StreamResult, err error) {
+	release, allowed := dialogreceipt.Hold(ctx)
+	if !allowed {
+		return nil, errors.New("dialog attempt closed")
+	}
+	if release != nil {
+		defer release()
+		if m.HomeEnabled() || len(providers) != 1 || providers[0] != "antigravity" {
+			return nil, errors.New("dialog receipt requires standalone antigravity")
+		}
+	}
 	scope := m.beginInFlight("")
 	defer func() {
 		if scope != nil {
