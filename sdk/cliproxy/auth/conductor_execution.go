@@ -22,6 +22,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/dialogaccount"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/dialogreceipt"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -338,6 +339,9 @@ func isOpenAIImageExecutionOptions(opts cliproxyexecutor.Options) bool {
 }
 
 func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	if dialogaccount.Expected(ctx) != "" && (m.HomeEnabled() || len(providers) != 1 || providers[0] != "claude") {
+		return cliproxyexecutor.Response{}, errors.New("dialog requires standalone Claude")
+	}
 	release, allowed := dialogreceipt.Hold(ctx)
 	if !allowed {
 		return cliproxyexecutor.Response{}, errors.New("dialog attempt closed")
@@ -533,6 +537,9 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 
 // It supports multiple providers for the same model and round-robins the starting provider per model.
 func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	if dialogaccount.Expected(ctx) != "" && (m.HomeEnabled() || len(providers) != 1 || providers[0] != "claude") {
+		return cliproxyexecutor.Response{}, errors.New("dialog requires standalone Claude")
+	}
 	scope := m.beginInFlight("")
 	defer func() { scope.end() }()
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
@@ -610,6 +617,9 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 // ExecuteStream performs a streaming execution using the configured selector and executor.
 // It supports multiple providers for the same model and round-robins the starting provider per model.
 func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (result *cliproxyexecutor.StreamResult, err error) {
+	if dialogaccount.Expected(ctx) != "" && (m.HomeEnabled() || len(providers) != 1 || providers[0] != "claude") {
+		return nil, errors.New("dialog requires standalone Claude")
+	}
 	release, allowed := dialogreceipt.Hold(ctx)
 	if !allowed {
 		return nil, errors.New("dialog attempt closed")
@@ -958,6 +968,9 @@ func isRequestTerminatedError(err error) bool {
 
 // prepareRequestAfterAuth plans the upstream route before passing its format to the optional interceptor.
 func prepareRequestAfterAuth(ctx context.Context, executor ProviderExecutor, auth *Auth, provider string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, requestedModel string) (cliproxyexecutor.Request, cliproxyexecutor.Options, error) {
+	if dialogaccount.Expected(ctx) != "" && (auth == nil || auth.Provider != "claude" || provider != "claude" || executor == nil || executor.Identifier() != "claude") {
+		return req, opts, errors.New("dialog requires Claude authentication")
+	}
 	if planner, ok := executor.(interface {
 		PlanRequestRoute(*Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) cliproxyexecutor.Options
 	}); ok {
