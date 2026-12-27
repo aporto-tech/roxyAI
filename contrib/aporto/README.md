@@ -38,6 +38,23 @@ go run ./contrib/aporto/build -mac-diagnostics
 
 To verify a native build without starting the server, run `node --test contrib/aporto/build/build.test.mjs` from the repository root with Node.js 22 or later. Only this integration test needs Node.js. It builds the current command against a temporary local clone of the committed source.
 
+### Devin Carbon tool schemas
+
+A build without a private guard digest leaves tool schemas unchanged even if the gateway sends its marker. To bind just the Carbon tool normalizer at service start, set `APORTO_DEVIN_CARBON_GUARD_SHA256` in the private environment of the target proxy. Supply the lowercase SHA-256 hex digest of the existing trusted gateway marker for that route. Never put the marker itself in this setting. The gateway must strip any client copy and inject a single header. No client changes are needed.
+
+This setting replaces the compiled binding only for tool schema normalization on Devin Gemini 4 Carbon (base, low, medium and high). An empty, invalid or mismatched override disables this transformation. Unset the variable to restore the build setting. JSON output validation and other models keep their compiled settings. Operator payload rules remain final.
+
+For one diagnostic window set `APORTO_DEVIN_CARBON_SCHEMA_DIAGNOSTICS=1` on the service. Compare `build_guard` with the effective `guard` before payload rules. Both use fixed labels.
+
+| Label | Check |
+| --- | --- |
+| `unconfigured`, `invalid_digest` | Check the selected build or runtime setting. |
+| `missing_header`, `invalid_header` | Check gateway injection and forwarding of exactly one nonempty marker. |
+| `mismatch` | Check that the selected binding belongs to this gateway route. |
+| `matched` | Check the number of changed tools and the remaining hints. |
+
+`changed_tools` counts rewritten tools. `remaining_type_array_hints` counts tools still containing a literal type array pattern. This cheap scan may also match examples. Unsupported schemas remain unchanged. The diagnostic emits only fixed labels and counts. Remove the diagnostic setting after verification.
+
 ## Run locally
 
 For a local development server with upstream defaults and the adapter, run from the repository root with Go 1.26.10 or later.

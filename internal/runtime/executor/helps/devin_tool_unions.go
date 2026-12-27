@@ -3,16 +3,19 @@ package helps
 import (
 	"bytes"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
+	log "github.com/sirupsen/logrus"
 )
 
 // NormalizeDevinFlashToolSchemas preserves input schemas while avoiding the
 // scoped Devin Google MCP parsers' unsupported schema forms.
 func NormalizeDevinFlashToolSchemas(uid string, headers http.Header, tools []DevinTool) {
 	completeRequired := false
+	carbon := false
 	switch uid {
 	case "gemini-3-8-flash", "gemini-3-8-flash-low", "gemini-3-8-flash-medium", "gemini-3-8-flash-high":
 	case "gemini-3-5-flash", "gemini-3-5-flash-minimal", "gemini-3-5-flash-low", "gemini-3-5-flash-medium", "gemini-3-5-flash-high":
@@ -21,19 +24,50 @@ func NormalizeDevinFlashToolSchemas(uid string, headers http.Header, tools []Dev
 		completeRequired = true
 	case "gemini-4-argon", "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high":
 	case "gemini-4-carbon", "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high":
+		carbon = true
 	case "gemini-4-hydrogen", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh":
 	case "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh":
 	default:
 		return
 	}
-	if !DevinFlashGuardMatches(headers) {
-		return
-	}
-	for i := range tools {
-		tools[i].Parameters = normalizeDevinToolUnions(tools[i].Parameters)
-		if completeRequired {
-			tools[i].Parameters = completeDevinRequiredProperties(tools[i].Parameters)
+	// Only Carbon tool schemas may use the host's runtime binding. An
+	// explicit setting replaces the compiled binding, never adds a second one.
+	digest := devinJSONPrefixGuardDigest
+	source := "build"
+	if carbon {
+		if value, ok := os.LookupEnv("APORTO_DEVIN_CARBON_GUARD_SHA256"); ok {
+			digest, source = value, "runtime"
 		}
+	}
+	status := devinGuardStatus(headers, digest)
+	diagnose := carbon && os.Getenv("APORTO_DEVIN_CARBON_SCHEMA_DIAGNOSTICS") == "1"
+	changed, candidates := 0, 0
+	if status == "matched" {
+		for i := range tools {
+			raw := tools[i].Parameters
+			tools[i].Parameters = normalizeDevinToolUnions(raw)
+			if diagnose && !bytes.Equal(raw, tools[i].Parameters) {
+				changed++
+			}
+			if completeRequired {
+				tools[i].Parameters = completeDevinRequiredProperties(tools[i].Parameters)
+			}
+		}
+	}
+	if diagnose {
+		for i := range tools {
+			if devinToolHasTypeArray(tools[i].Parameters) {
+				candidates++
+			}
+		}
+		log.WithFields(log.Fields{
+			"source":                     source,
+			"guard":                      status,
+			"build_guard":                devinGuardStatus(headers, devinJSONPrefixGuardDigest),
+			"tools":                      len(tools),
+			"changed_tools":              changed,
+			"remaining_type_array_hints": candidates,
+		}).Info("Devin Carbon tool schemas before payload rules")
 	}
 }
 
