@@ -36,12 +36,29 @@ var devinJSONPrefixGuardDigest string
 
 // DevinFlashGuardMatches verifies the gateway's existing channel marker.
 func DevinFlashGuardMatches(h http.Header) bool {
+	return devinGuardStatus(h, devinJSONPrefixGuardDigest) == "matched"
+}
+
+// Only return fixed labels. Neither the marker nor its digest belongs in logs.
+func devinGuardStatus(h http.Header, digest string) string {
+	if digest == "" {
+		return "unconfigured"
+	}
+	if len(digest) != 2*sha256.Size {
+		return "invalid_digest"
+	}
 	values := h.Values("X-Aporto-Flash-JSON-Guard")
-	if len(devinJSONPrefixGuardDigest) != 2*sha256.Size || len(values) != 1 || len(values[0]) == 0 || len(values[0]) > 256 {
-		return false
+	if len(values) == 0 {
+		return "missing_header"
+	}
+	if len(values) != 1 || len(values[0]) == 0 || len(values[0]) > 256 {
+		return "invalid_header"
 	}
 	sum := sha256.Sum256([]byte(values[0]))
-	return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(devinJSONPrefixGuardDigest)) == 1
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(digest)) != 1 {
+		return "mismatch"
+	}
+	return "matched"
 }
 
 func (s *DevinStructuredOutput) NewJSONPrefixGuard(h http.Header) *DevinJSONPrefixGuard {
